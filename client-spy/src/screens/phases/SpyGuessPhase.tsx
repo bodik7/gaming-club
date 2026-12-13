@@ -1,8 +1,11 @@
+import { useState } from 'react'
 import { useGameStore } from '../../store/gameStore'
 import { getSocket } from '../../hooks/useSocket'
 
 export function SpyGuessPhase() {
   const { gameState, myIndex } = useGameStore()
+  // Перший дотик обирає локацію, другий підтверджує — щоб не назвати її випадково
+  const [pendingLoc, setPendingLoc] = useState<number | null>(null)
   if (!gameState) return null
 
   const { allLocations, players, accusedId } = gameState
@@ -10,6 +13,8 @@ export function SpyGuessPhase() {
   const isAccused = myIndex === accusedId
 
   function guessLocation(locId: number) {
+    if (pendingLoc !== locId) { setPendingLoc(locId); return }
+    setPendingLoc(null)
     getSocket().emit('action', { type: 'spy_location_guess', data: { locationId: locId } })
   }
 
@@ -33,14 +38,17 @@ export function SpyGuessPhase() {
       {isAccused ? (
         <div style={{ width: '100%', maxWidth: 400 }}>
           <div style={{ fontSize: 13, color: 'var(--spy-muted)', fontWeight: 700, textTransform: 'uppercase', marginBottom: 12, textAlign: 'center' }}>
-            Виберіть локацію
+            {pendingLoc !== null
+              ? `Натисніть «${allLocations[pendingLoc]?.name}» ще раз, щоб підтвердити`
+              : 'Виберіть локацію'}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             {allLocations.map((loc, i) => (
               <button key={i} onClick={() => guessLocation(i)}
                 className="spy-btn"
                 style={{
-                  background: 'rgba(124,58,237,0.1)', border: '1.5px solid rgba(124,58,237,0.3)',
+                  background: pendingLoc === i ? 'rgba(124,58,237,0.35)' : 'rgba(124,58,237,0.1)',
+                  border: pendingLoc === i ? '1.5px solid #a855f7' : '1.5px solid rgba(124,58,237,0.3)',
                   color: 'var(--spy-text)', fontSize: 13, padding: '12px 10px',
                   justifyContent: 'flex-start', gap: 8,
                 }}>

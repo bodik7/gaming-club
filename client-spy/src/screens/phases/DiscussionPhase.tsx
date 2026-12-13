@@ -7,6 +7,8 @@ export function DiscussionPhase() {
   const [tab, setTab]           = useState<'players' | 'chat'>('players')
   const [msg, setMsg]           = useState('')
   const [accuseOpen, setAccuseOpen] = useState(false)
+  // Вгадування — ризик для шпигуна: перший дотик лише обирає локацію, другий підтверджує
+  const [pendingLoc, setPendingLoc] = useState<number | null>(null)
   const chatRef = useRef<HTMLDivElement>(null)
   if (!gameState) return null
 
@@ -31,6 +33,8 @@ export function DiscussionPhase() {
   }
 
   function guessLocation(locId: number) {
+    if (pendingLoc !== locId) { setPendingLoc(locId); return }
+    setPendingLoc(null)
     getSocket().emit('action', { type: 'spy_location_guess', data: { locationId: locId } })
   }
 
@@ -112,7 +116,8 @@ export function DiscussionPhase() {
                   {allLocations.map((loc, i) => (
                     <button key={i} onClick={() => guessLocation(i)}
                       style={{
-                        background: 'rgba(255,255,255,0.05)', border: '1px solid var(--spy-border)',
+                        background: pendingLoc === i ? 'rgba(124,58,237,0.3)' : 'rgba(255,255,255,0.05)',
+                        border: pendingLoc === i ? '1.5px solid #a855f7' : '1px solid var(--spy-border)',
                         borderRadius: 10, padding: '8px 6px', fontSize: 11, cursor: 'pointer',
                         color: 'var(--spy-text)', textAlign: 'center', transition: 'all 0.15s',
                         lineHeight: 1.3, minHeight: 44, display: 'flex', alignItems: 'center',
@@ -123,8 +128,10 @@ export function DiscussionPhase() {
                     </button>
                   ))}
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--spy-muted)', textAlign: 'center', marginTop: 8 }}>
-                  Натисніть на локацію щоб розкритись і вгадати
+                <div style={{ fontSize: 11, color: pendingLoc !== null ? '#c084fc' : 'var(--spy-muted)', textAlign: 'center', marginTop: 8 }}>
+                  {pendingLoc !== null
+                    ? `Натисніть «${allLocations[pendingLoc]?.name}» ще раз, щоб розкритись і назвати її. Помилка — і ви вибуваєте`
+                    : 'Натисніть на локацію щоб розкритись і вгадати'}
                 </div>
               </div>
             )}
