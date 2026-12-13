@@ -324,6 +324,7 @@ function tysPlaying() {
     const st = tys.createTysyachaState([{ name: 'A' }, { name: 'B' }]);
     st.phase = 'playing'; st.currentPlayer = 0; st.trick = { cards: [], leader: 0 };
     st.auction.winner = 0; st.declaredBid = 100; st.talon = [];
+    st.tricksDone = 1; // уже не перший хід розіграшу
     return st;
 }
 
@@ -335,12 +336,37 @@ test('другий шлюб іншої масті рахується і змін
     assertEqual(st.trump, '♥');
     tys.processTysyachaAction(st, 'tPlayCard', { card: 'A♥' }, 1); // B бере
     tys.processTysyachaAction(st, 'tPlayCard', { card: '9♣' }, 1);
-    tys.processTysyachaAction(st, 'tPlayCard', { card: '9♦' }, 0); // A скидає, B бере
-    tys.processTysyachaAction(st, 'tPlayCard', { card: '10♣' }, 1);
-    tys.processTysyachaAction(st, 'tPlayCard', { card: 'Q♥' }, 0); // козир — A бере
+    tys.processTysyachaAction(st, 'tPlayCard', { card: 'Q♥' }, 0); // треф немає — козир, A бере
     tys.processTysyachaAction(st, 'tPlayCard', { card: 'K♠' }, 0);
     assertEqual(st.trump, '♠');
     assertEqual(st.marriages[0].join(''), '♥♠');
+});
+
+test('на першому ході розіграшу шлюб не оголошується', () => {
+    const st = tysPlaying();
+    st.tricksDone = 0;
+    st.players[0].hand = ['K♥', 'Q♥', '9♦'];
+    st.players[1].hand = ['A♥', '9♣', 'J♦'];
+    tys.processTysyachaAction(st, 'tPlayCard', { card: 'K♥' }, 0);
+    assertEqual(st.trump, null);
+    assertEqual(st.marriages[0], undefined);
+});
+
+test('немає масті ходу, але є козир — треба козиряти', () => {
+    const st = tysPlaying();
+    st.trump = '♥'; st.currentPlayer = 1; st.trick = { cards: [{ playerId: 0, card: 'A♣' }], leader: 0 };
+    st.players[0].hand = ['9♦'];
+    st.players[1].hand = ['9♥', '10♦'];
+    tys.processTysyachaAction(st, 'tPlayCard', { card: '10♦' }, 1);
+    assertEqual(st.players[1].hand.length, 2);
+    tys.processTysyachaAction(st, 'tPlayCard', { card: '9♥' }, 1);
+    assertEqual(st.players[1].hand.length, 1);
+});
+
+test('торги: ніхто не підняв — на 100 грає перший після роздавача', () => {
+    const st = tys.createTysyachaState([{ name: 'A' }, { name: 'B' }, { name: 'C' }]);
+    for (let k = 0; k < 2; k++) tys.processTysyachaAction(st, 'tBid', { pass: true }, st.currentPlayer);
+    assertEqual(st.auction.winner, (st.dealer + 1) % 3);
 });
 
 test('гравець на бочці, який не грав ставку, не отримує очок за взятки', () => {
