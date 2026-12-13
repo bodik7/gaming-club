@@ -112,13 +112,13 @@ function showCasinoModal(playerMoney) {
             </div>
             <div style="background:#f8f9fa;border-radius:12px;padding:14px;margin-bottom:14px;font-size:13px">
                 <div style="display:flex;justify-content:space-between;margin-bottom:6px">
-                    <span>🎲 Дубль (1+1, 2+2...)</span><b style="color:#2e7d32">Виграш ×3</b>
+                    <span>🎲 Дубль (1+1, 2+2...)</span><b style="color:#2e7d32">Виграш ×2</b>
                 </div>
                 <div style="display:flex;justify-content:space-between;margin-bottom:6px">
-                    <span>✅ Сума ≥ 8</span><b style="color:#1565c0">Виграш ×2</b>
+                    <span>✅ Сума 9 і більше</span><b style="color:#1565c0">Виграш ×1</b>
                 </div>
                 <div style="display:flex;justify-content:space-between">
-                    <span>❌ Сума ≤ 7</span><b style="color:#c62828">Програш ставки</b>
+                    <span>❌ Сума 8 і менше</span><b style="color:#c62828">Програш ставки</b>
                 </div>
             </div>
             <div style="text-align:center;font-size:13px;color:#666;margin-bottom:8px">

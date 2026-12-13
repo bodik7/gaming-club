@@ -493,13 +493,11 @@ function processAction(state, type, data, room) {
             if (state.pendingAction !== 'casino') break;
             const bet = parseInt(data.amount) || 0;
             if (bet < 50 || bet > player.money) break;
-            const d1 = Math.floor(Math.random() * 6) + 1, d2 = Math.floor(Math.random() * 6) + 1, sum = d1 + d2, isDouble = d1 === d2;
-            let result, delta;
-            if (isDouble) { delta = bet * 3; result = `🎉 ДУБЛЬ ${d1}+${d2}! Виграш ×3 → +₴${delta}`; player.money += delta; }
-            else if (sum >= 8) { delta = bet * 2; result = `✅ ${d1}+${d2}=${sum} — виграш ×2 → +₴${delta}`; player.money += delta; }
-            else { delta = -bet; result = `❌ ${d1}+${d2}=${sum} — програш → -₴${bet}`; player.money -= bet; }
-            addLog(state, `🎰 ${player.name}: ставка ₴${bet}. ${result}`, isDouble ? 'success' : sum >= 8 ? 'success' : 'warn');
-            state._toast = { text: `🎰 ${result}`, color: isDouble ? '#2e7d32' : sum >= 8 ? '#1565c0' : '#c62828' };
+            const d1 = Math.floor(Math.random() * 6) + 1, d2 = Math.floor(Math.random() * 6) + 1;
+            const { sum, isDouble, delta, result } = casinoOutcome(d1, d2, bet);
+            player.money += delta;
+            addLog(state, `🎰 ${player.name}: ставка ₴${bet}. ${result}`, delta > 0 ? 'success' : 'warn');
+            state._toast = { text: `🎰 ${result}`, color: isDouble ? '#2e7d32' : delta > 0 ? '#1565c0' : '#c62828' };
             state.pendingAction = null; state.pendingData = null;
             sideEffect = { event: 'casinoResult', d1, d2, sum, isDouble, bet, delta, result };
             break;
@@ -655,8 +653,20 @@ function startTurnTimer(room) {
     }, TURN_MS);
 }
 
+// Казино: дубль — виграш ×2 від ставки, сума 9 і більше — виграш ×1, інакше ставка програна.
+// Шанси: дубль 6/36, сума ≥ 9 без дубля 8/36, програш 22/36. В середньому гравець
+// втрачає 1/18 ставки (≈5,6%), тож казино — ризик, а не спосіб заробити.
+function casinoOutcome(d1, d2, bet) {
+    const sum = d1 + d2, isDouble = d1 === d2;
+    let delta, result;
+    if (isDouble) { delta = bet * 2; result = `🎉 ДУБЛЬ ${d1}+${d2}! Виграш ×2 → +₴${delta}`; }
+    else if (sum >= 9) { delta = bet; result = `✅ ${d1}+${d2}=${sum} — виграш ×1 → +₴${delta}`; }
+    else { delta = -bet; result = `❌ ${d1}+${d2}=${sum} — програш → -₴${bet}`; }
+    return { sum, isDouble, delta, result };
+}
+
 module.exports = {
     init, createGameState, processAction, sanitize, addLog,
     clearTurnTimer, clearTradeTimer, startTurnTimer, startTradeTimer,
-    autoPlayTurn,
+    autoPlayTurn, casinoOutcome,
 };

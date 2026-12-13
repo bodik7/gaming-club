@@ -178,6 +178,11 @@ function addSpyLog(state, text) {
 }
 
 // ── Голосування ────────────────────────────
+// Скільки голосів «за» треба, щоб вивести гравця: більше половини живих.
+function spyVotesNeeded(aliveCount) {
+    return Math.floor(aliveCount / 2) + 1;
+}
+
 function resolveVoting(room) {
     clearSpyTimer(room);
     const s = room.state;
@@ -199,9 +204,11 @@ function resolveVoting(room) {
     const accused = s.players[accusedId];
     if (!accused) { startSpyPhase(room, 'discussion'); return; }
 
-    if (forVotes > againstVotes) {
+    // Вивести можна лише більшістю всіх живих гравців: не проголосував — не «за».
+    const needed = spyVotesNeeded(alivePlayers.length);
+    if (forVotes >= needed) {
         accused.isAlive = false;
-        addSpyLog(s, `🗳️ ${accused.name} виведений(а) більшістю голосів (${forVotes}:${againstVotes})`);
+        addSpyLog(s, `🗳️ ${accused.name} виведений(а) більшістю голосів (${forVotes} «за» з ${alivePlayers.length})`);
 
         if (accused.isSpy) {
             // Шпигун спійманий — дати шанс вгадати локацію
@@ -221,7 +228,7 @@ function resolveVoting(room) {
             }
         }
     } else {
-        addSpyLog(s, `🗳️ Обвинувачення провалене (${forVotes}:${againstVotes}) — гра продовжується`);
+        addSpyLog(s, `🗳️ Обвинувачення провалене: ${forVotes} «за», а треба ${needed} — гра продовжується`);
         accused.isAlive = true; // відновити якщо було позначено
         s.votes = {};
         s.accusedId = null;
@@ -370,5 +377,6 @@ module.exports = {
     startSpyPhase,
     clearSpyTimer,
     addSpyLog,
+    spyVotesNeeded,
     scheduleBotActions,
 };

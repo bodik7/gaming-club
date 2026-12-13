@@ -447,6 +447,85 @@ test('звинувачення не повертає таймер обговор
     } finally { global.setTimeout = orig; global.clearTimeout = origClear; Date.now = realNow; }
 });
 
+console.log('\n── Монополія: казино ──');
+test('казино в середньому не дає заробити', () => {
+    let total = 0;
+    for (let d1 = 1; d1 <= 6; d1++) for (let d2 = 1; d2 <= 6; d2++) total += monopoly.casinoOutcome(d1, d2, 100).delta;
+    // 36 варіантів кидка: сумарно -200 при ставці 100, тобто -1/18 ставки в середньому
+    assertEqual(total, -200);
+});
+test('казино: дубль ×2, сума 9+ ×1, сума 8 і менше — програш', () => {
+    assertEqual(monopoly.casinoOutcome(3, 3, 100).delta, 200);
+    assertEqual(monopoly.casinoOutcome(4, 5, 100).delta, 100);
+    assertEqual(monopoly.casinoOutcome(3, 5, 100).delta, -100);
+});
+test('ставка в казино змінює гроші рівно на результат', () => {
+    const st = monopoly.createGameState([{ name: 'A', socketId: 'a' }, { name: 'B', socketId: 'b' }]);
+    st.pendingAction = 'casino'; st.pendingData = { pos: 20 };
+    const before = st.players[st.currentPlayerIndex].money;
+    const r = monopoly.processAction(st, 'casinoBet', { amount: 100 });
+    const effect = r && (r.sideEffect || r);
+    const after = st.players[st.currentPlayerIndex].money;
+    assert([200, 100, -100].includes(after - before), 'зміна грошей ' + (after - before));
+    assertEqual(st.pendingAction, null);
+    if (effect && effect.delta !== undefined) assertEqual(after - before, effect.delta);
+});
+
+console.log('\n── Шпигун: голосування більшістю ──');
+function spyVoteRoom(n) {
+    const spyMod = require('../games/spy');
+    spyMod.init(mockIo, { saveGameStats() {}, saveGameHistory() {}, deleteRoom() {} });
+    const rps = Array.from({ length: n }, (_, i) => ({ index: i, name: 'P' + i, socketId: 's' + i }));
+    const room = { code: 'V', players: rps, state: spyMod.createSpyState(rps) };
+    return { spyMod, room };
+}
+let lastSpyTimer = null;
+function withNoTimers(fn) {
+    const o = global.setTimeout, oc = global.clearTimeout;
+    global.setTimeout = (cb) => { lastSpyTimer = cb; return { unref() {} }; }; global.clearTimeout = () => {};
+    try { fn(); } finally { global.setTimeout = o; global.clearTimeout = oc; }
+}
+test('один голос «за» з п’яти не виводить гравця, коли час голосування вийшов', () => withNoTimers(() => {
+    const { spyMod, room } = spyVoteRoom(5);
+    spyMod.startSpyPhase(room, 'discussion');
+    const target = room.state.players.find(p => !p.isSpy);
+    const accuser = room.state.players.find(p => p.id !== target.id);
+    spyMod.processSpyAction(room, 'spy_accuse', { targetId: target.id }, accuser.id);
+    spyMod.processSpyAction(room, 'spy_vote', { vote: 'for' }, accuser.id);
+    assertEqual(room.state.phase, 'voting');
+    lastSpyTimer(); // час голосування вийшов, решта не проголосували
+    assertEqual(room.state.phase, 'discussion');
+    assert(target.isAlive, 'звинувачений має лишитись у грі');
+}));
+test('2 «за» і 3 «проти» з п’яти — обвинувачення провалене', () => withNoTimers(() => {
+    const { spyMod, room } = spyVoteRoom(5);
+    spyMod.startSpyPhase(room, 'discussion');
+    const target = room.state.players.find(p => !p.isSpy);
+    const others = room.state.players.filter(p => p.id !== target.id);
+    spyMod.processSpyAction(room, 'spy_accuse', { targetId: target.id }, others[0].id);
+    room.state.players.forEach((p, i) => spyMod.processSpyAction(room, 'spy_vote', { vote: i < 2 ? 'for' : 'against' }, p.id));
+    assertEqual(room.state.phase, 'discussion');
+    assert(target.isAlive, 'звинувачений має лишитись у грі');
+}));
+test('3 «за» з п’яти виводять гравця', () => withNoTimers(() => {
+    const { spyMod, room } = spyVoteRoom(5);
+    spyMod.startSpyPhase(room, 'discussion');
+    const target = room.state.players.find(p => !p.isSpy);
+    const others = room.state.players.filter(p => p.id !== target.id);
+    spyMod.processSpyAction(room, 'spy_accuse', { targetId: target.id }, others[0].id);
+    others.slice(0, 3).forEach(p => spyMod.processSpyAction(room, 'spy_vote', { vote: 'for' }, p.id));
+    others.slice(3).forEach(p => spyMod.processSpyAction(room, 'spy_vote', { vote: 'against' }, p.id));
+    spyMod.processSpyAction(room, 'spy_vote', { vote: 'against' }, target.id);
+    assert(!target.isAlive, 'звинувачений має вибути');
+}));
+test('потрібно більше половини живих', () => {
+    const spyMod = require('../games/spy');
+    assertEqual(spyMod.spyVotesNeeded(3), 2);
+    assertEqual(spyMod.spyVotesNeeded(4), 3);
+    assertEqual(spyMod.spyVotesNeeded(5), 3);
+    assertEqual(spyMod.spyVotesNeeded(10), 6);
+});
+
 console.log('\n── Бункер: голосування ──');
 const bunker = require('../games/bunker');
 const mockDb = { saveGameStats() {}, saveGameHistory() {}, deleteRoom() {} };
