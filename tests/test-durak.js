@@ -32,13 +32,37 @@ let bots = [];
 let roomCode = null;
 let round = 0;
 let gameOver = false;
-const acted = new Set();
+let lastUpdateAt = Date.now();
+let actionsSent = 0;
+
+// Сервер приймає не більше 15 дій на секунду від одного гравця (socket/index.js)
+// і зайві мовчки відкидає. Тому кожен бот робить не більше однієї дії на один
+// стан гри і не повторює її, якщо сервер повернув той самий стан.
+function emitAction(bot, type, data){
+    actionsSent++;
+    bot.socket.emit('action', { type, data });
+}
+
+// Один відкладений хід на бота: нові апдейти замінюють старий таймер, а не додають ще один
+function scheduleAct(bot, delay){
+    clearTimeout(bot.actTimer);
+    bot.actTimer = setTimeout(()=>act(bot), delay);
+}
+
+function stateKey(s){
+    return [
+        s.phase, s.attacker, s.defender,
+        s.table.map(t=>t.attack+(t.defense||'')).join(),
+        s.passedThrow.join(),
+        s.players.map(p=>p.handCount).join(),
+    ].join('|');
+}
 
 function log(msg){ console.log(`[${new Date().toISOString().substr(11,8)}] ${msg}`); }
 
 function createBot(name, idx){
     const socket = io(URL, { transports:['websocket'], timeout:5000 });
-    const bot = { socket, name, idx, state: null };
+    const bot = { socket, name, idx, state: null, lastKey: null, actTimer: null };
 
     socket.on('connect', () => {
         log(`🔌 ${name} підключено`);
@@ -52,23 +76,27 @@ function createBot(name, idx){
         }
     });
 
-    socket.on('gameStarted', ({ state }) => {
+    socket.on('gameStarted', ({ state, myPlayerIndex }) => {
+        // Індекс беремо з сервера: боти приєднуються паралельно, порядок не гарантований
+        if(Number.isInteger(myPlayerIndex)) bot.idx = myPlayerIndex;
         bot.state = state;
-        log(`🃏 ${name} (idx=${idx}): гра почалась. Козир: ${state.trump}, рука: ${state.players[idx]?.hand?.join(' ')}`);
-        setTimeout(()=>act(bot), 200);
+        lastUpdateAt = Date.now();
+        log(`🃏 ${name} (idx=${bot.idx}): гра почалась. Козир: ${state.trump}, рука: ${state.players[bot.idx]?.hand?.join(' ')}`);
+        scheduleAct(bot, 200);
     });
 
     socket.on('stateUpdate', ({ state }) => {
         if(state?.gameType !== 'durak') return; // ігноруємо чужі апдейти
+        if(Number.isInteger(state.myId)) bot.idx = state.myId;
         bot.state = state;
-        acted.clear();
-        setTimeout(()=>act(bot), 150 + idx*10);
+        lastUpdateAt = Date.now();
+        scheduleAct(bot, 150 + bot.idx*10);
     });
 
     socket.on('gameOver', ({ state }) => {
         gameOver = true;
         const loser = state.loser!==null ? state.players[state.loser]?.name : 'Нічия';
-        log(`🏁 ГРА ЗАВЕРШЕНА! Дурень: ${loser}`);
+        log(`🏁 ГРА ЗАВЕРШЕНА! Дурень: ${loser} (дій надіслано: ${actionsSent})`);
         log(`📊 Лог: ${state.log?.slice(0,5).join(' | ')}`);
         process.exit(0);
     });
@@ -93,15 +121,19 @@ function act(bot){
     if(!s || s.phase==='gameover') return;
     const myIdx = bot.idx;
     const me = s.players[myIdx];
+    // На один і той самий стан бот діє лише раз. Якщо сервер відхилив дію і
+    // повернув той самий стан, повтор нічого не змінить, лише з'їсть ліміт дій.
+    const key = stateKey(s);
+    if(bot.lastKey === key) return;
+
     if(!me?.hand?.length){
         // 0 карт — якщо у throw фазі і не захисник і не пасував — пасуємо
         if(s.phase==='throw' && s.defender!==myIdx && !s.passedThrow.includes(myIdx)){
-            bot.socket.emit('action',{type:'dPass',data:{}});
+            bot.lastKey = key;
+            emitAction(bot, 'dPass', {});
         }
         return;
     }
-    const key = `${s.phase}-${s.attacker}-${s.defender}-${s.table.map(t=>t.attack+(t.defense||'')).join()}`;
-    if(acted.has(key+myIdx)) return;
 
     const ph = s.phase;
     const isAtk   = ph==='attack' && s.attacker===myIdx;
@@ -116,7 +148,7 @@ function act(bot){
         }
         return;
     }
-    acted.add(key+myIdx);
+    bot.lastKey = key;
 
     if(isAtk){
         const defPlayer = s.players[s.defender];
@@ -136,7 +168,7 @@ function act(bot){
                 card = me.hand.find(c=>tableRanks.has(dRank(c)));
                 if(!card){
                     // Пасуємо (завершуємо хід)
-                    bot.socket.emit('action',{type:'dPass',data:{}});
+                    emitAction(bot, 'dPass', {});
                     log(`⏭ ${bot.name} пасує (завершує хід)`);
                     return;
                 }
@@ -146,7 +178,7 @@ function act(bot){
             }
         }
         if(card){
-            bot.socket.emit('action',{type:'dPlay',data:{cards:[card]}});
+            emitAction(bot, 'dPlay', {cards:[card]});
             log(`⚔️ ${bot.name} атакує ${card}`);
         }
         return;
@@ -158,10 +190,10 @@ function act(bot){
         const slot = unbeaten[0];
         const def = bestDefense(slot.attack, me.hand, s.trump);
         if(def){
-            bot.socket.emit('action',{type:'dBeat',data:{attackCard:slot.attack, defenseCard:def}});
+            emitAction(bot, 'dBeat', {attackCard:slot.attack, defenseCard:def});
             log(`🛡️ ${bot.name} відбиває ${slot.attack} → ${def}`);
         } else {
-            bot.socket.emit('action',{type:'dTake',data:{}});
+            emitAction(bot, 'dTake', {});
             log(`😵 ${bot.name} забирає карти`);
         }
         return;
@@ -173,10 +205,10 @@ function act(bot){
         const unbeaten = s.table.filter(t=>!t.defense).length;
         const canThrow = me.hand.find(c=>tableRanks.has(dRank(c)) && unbeaten < def.handCount && s.table.length < 6);
         if(canThrow){
-            bot.socket.emit('action',{type:'dPlay',data:{cards:[canThrow]}});
+            emitAction(bot, 'dPlay', {cards:[canThrow]});
             log(`➕ ${bot.name} підкидає ${canThrow}`);
         } else {
-            bot.socket.emit('action',{type:'dPass',data:{}});
+            emitAction(bot, 'dPass', {});
             log(`⏭ ${bot.name} пасує підкидання`);
         }
         return;
@@ -195,6 +227,16 @@ setTimeout(()=>{
     }
 }, 2000);
 
+// Страховка: якщо дію все ж загубили (мережа, ліміт) і стан не змінюється 3 с,
+// кожен бот ще раз дивиться на поточний стан. Без цього гра чекала б 45-секундний
+// таймер ходу на сервері, а тест падав по таймауту раніше.
+setInterval(()=>{
+    if(gameOver || Date.now() - lastUpdateAt < 3000) return;
+    log('🔁 Стан не змінювався 3 с — боти повторюють хід');
+    lastUpdateAt = Date.now();
+    bots.forEach(b => { b.lastKey = null; scheduleAct(b, 0); });
+}, 1000);
+
 setTimeout(()=>{
-    if(!gameOver){ log('⏰ Таймаут'); process.exit(1); }
+    if(!gameOver){ log(`⏰ Таймаут (дій надіслано: ${actionsSent})`); process.exit(1); }
 }, TIMEOUT);
