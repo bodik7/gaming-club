@@ -261,8 +261,8 @@ function submitTradeOffer() {
     if (toIdx === -1) {
         showToast('Оберіть гравця для обміну', { color: '#c62828' }); return;
     }
-    const offerMoney  = parseInt(document.getElementById('offer-money')?.value)   || 0;
-    const requestMoney= parseInt(document.getElementById('request-money')?.value) || 0;
+    const offerMoney  = Math.max(0, parseInt(document.getElementById('offer-money')?.value)   || 0);
+    const requestMoney= Math.max(0, parseInt(document.getElementById('request-money')?.value) || 0);
     const offerProps  = [...document.querySelectorAll('.offer-prop:checked')].map(cb => parseInt(cb.value));
     const requestProps= [...document.querySelectorAll('.request-prop:checked')].map(cb => parseInt(cb.value));
     if (offerProps.length === 0 && offerMoney === 0 && requestProps.length === 0 && requestMoney === 0) {
@@ -513,7 +513,7 @@ function applyState(state, diceRolled, landingPos, onDone) {
     const isMyTurn      = myPlayerIndex === state.currentPlayerIndex;
     const auctionActive = !!state.auctionState;
     const hasPending    = !!state.pendingAction;
-    document.getElementById('roll-btn').classList.toggle('hidden', state.hasRolled || !isMyTurn || auctionActive);
+    document.getElementById('roll-btn').classList.toggle('hidden', state.hasRolled || !isMyTurn || auctionActive || hasPending || !!state.pendingTrade);
     document.getElementById('end-turn-btn').classList.toggle('hidden', !state.hasRolled || !isMyTurn || auctionActive || hasPending);
     const actionBtns = document.getElementById('action-buttons');
     if (actionBtns) actionBtns.style.opacity = isMyTurn ? '1' : '0.5';

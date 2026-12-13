@@ -6,7 +6,8 @@ const { CHANCE_CARDS, EXCURSION_CARDS }    = require('../public/games/monopoly/m
 const { shuffle, addLog } = require('./utils.js');
 
 let _io;
-function init(io) { _io = io; }
+let _onGameOver = null;
+function init(io, onGameOver) { _io = io; _onGameOver = onGameOver || null; }
 
 // ── Ініціалізація стану ────────────────────────
 function createGameState(roomPlayers) {
@@ -294,7 +295,9 @@ function processAction(state, type, data, room) {
     let sideEffect = null;
     switch (type) {
         case 'rollDice': {
-            if (state.hasRolled) break;
+            // Не можна кидати знову, поки не вирішено поточну клітинку (оренда, купівля, казино, борг),
+            // йде аукціон або чекаємо відповіді на угоду
+            if (state.hasRolled || state.pendingAction || state.auctionState || state.pendingTrade) break;
             const d1 = Math.floor(Math.random() * 6) + 1;
             const d2 = Math.floor(Math.random() * 6) + 1;
             state.lastDiceRoll = [d1, d2];
@@ -375,14 +378,18 @@ function processAction(state, type, data, room) {
             const bidderId = a.active[a.turnIdx % a.active.length];
             const bidder = state.players[bidderId];
             addLog(state, `⏭️ ${bidder.name} пасує`, 'warn');
+            // Після видалення того, хто пасував, хід переходить до наступного в колі.
+            // Рахуємо від його позиції, а не від лічильника, який міг уже «перескочити» коло.
+            const passPos = a.turnIdx % a.active.length;
             a.active = a.active.filter(id => id !== bidderId);
+            a.turnIdx = a.active.length ? passPos % a.active.length : 0;
             if (a.active.length === 0) { addLog(state, 'Аукціон завершився без покупця', 'warn'); state.auctionState = null; }
             else if (a.active.length === 1 && a.currentBidder !== null) { awardAuction(state, a); }
             else if (a.active.length === 1) {
                 // Ставок ще не було: останній учасник сам вирішує, ставити чи пасувати
                 a.turnIdx = 0; sideEffect = { event: 'auctionUpdated' };
             }
-            else { if (a.turnIdx >= a.active.length) a.turnIdx %= a.active.length; sideEffect = { event: 'auctionUpdated' }; }
+            else { sideEffect = { event: 'auctionUpdated' }; }
             break;
         }
         case 'payRent': {
@@ -510,6 +517,11 @@ function processAction(state, type, data, room) {
         }
         case 'offerTrade': {
             const { toIdx, offerMoney = 0, offerProps = [], requestMoney = 0, requestProps = [] } = data;
+            const okMoney = v => Number.isInteger(v) && v >= 0;
+            const okProps = v => Array.isArray(v) && v.length <= 28 && v.every(Number.isInteger) && new Set(v).size === v.length;
+            if (!Number.isInteger(toIdx) || !okMoney(offerMoney) || !okMoney(requestMoney)) break;
+            if (!okProps(offerProps) || !okProps(requestProps)) break;
+            if (state.pendingTrade || state.auctionState) break;
             if (toIdx < 0 || toIdx >= state.players.length) break;
             const to = state.players[toIdx];
             if (!to || to.bankrupt || toIdx === state.currentPlayerIndex) break;
@@ -587,6 +599,33 @@ function startTradeTimer(room) {
     }, 20000);
 }
 
+// Хід за гравця, який не встиг: вирішує те, що чекає, і передає хід далі.
+// Працює і до кидка, і після (раніше гра зависала, якщо гравець кинув і не заплатив оренду).
+function resolvePendingForAfk(state, room) {
+    const me = state.players[state.currentPlayerIndex];
+    if (state.pendingAction === 'payRent') {
+        const canPay = me.money >= (state.pendingData?.rent || 0);
+        processAction(state, canPay ? 'payRent' : 'declareBankrupt', {}, room);
+    } else if (state.pendingAction === 'offerPurchase') {
+        processAction(state, 'startAuction', {}, room);
+    } else if (state.pendingAction === 'casino') {
+        processAction(state, 'casinoSkip', {}, room);
+    } else if (state.pendingAction === 'coverDebt') {
+        processAction(state, 'declareBankrupt', {}, room);
+    }
+}
+
+function autoPlayTurn(state, room) {
+    if (state.auctionState) { processAction(state, 'auctionPass', {}, room); return; }
+    if (state.pendingTrade) return;
+    const who = state.currentPlayerIndex;
+    if (!state.hasRolled && !state.pendingAction) processAction(state, 'rollDice', {}, room);
+    if (state.currentPlayerIndex !== who) return;
+    resolvePendingForAfk(state, room);
+    if (state.currentPlayerIndex !== who) return;
+    if (state.hasRolled && !state.auctionState && !state.pendingAction) processAction(state, 'endTurn', {}, room);
+}
+
 function startTurnTimer(room) {
     if (room.state?.pendingTrade) return;
     const next = room.state?.players[room.state?.currentPlayerIndex];
@@ -595,36 +634,17 @@ function startTurnTimer(room) {
     const TURN_MS = 90 * 1000;
     room.state.turnDeadline = Date.now() + TURN_MS;
     room.turnTimer = setTimeout(() => {
-        if (!room.started || !room.state) return;
+        if (!room.started || !room.state || room.finished) return;
         const state = room.state;
         try {
-            if (state.auctionState) {
-                processAction(state, 'auctionPass', {}, room);
-            } else if (state.pendingAction === 'coverDebt') {
-                processAction(state, 'declareBankrupt', {}, room);
-            } else if (state.pendingAction === 'casino') {
-                processAction(state, 'casinoSkip', {}, room);
-                processAction(state, 'endTurn', {}, room);
-            } else if (!state.hasRolled) {
-                processAction(state, 'rollDice', {}, room);
-                if (state.pendingAction === 'payRent') {
-                    const canPay = state.players[state.currentPlayerIndex].money >= (state.pendingData?.rent || 0);
-                    processAction(state, canPay ? 'payRent' : 'declareBankrupt', {}, room);
-                } else if (state.pendingAction === 'offerPurchase') {
-                    processAction(state, 'startAuction', {}, room);
-                } else if (state.pendingAction === 'casino') {
-                    processAction(state, 'casinoSkip', {}, room);
-                }
-                if (state.hasRolled && !state.auctionState && !state.pendingAction) processAction(state, 'endTurn', {}, room);
-            } else if (!state.auctionState && !state.pendingAction) {
-                processAction(state, 'endTurn', {}, room);
-            }
+            autoPlayTurn(state, room);
         } catch(e) { console.error('Auto-turn error:', e.message); }
-        const alive = state.players.filter(p => !p.bankrupt);
-        if (alive.length === 1) {
+        if (state.players.filter(p => !p.bankrupt).length === 1) {
             clearTurnTimer(room);
-            addLog(state, `🏆 ${alive[0].name} — переможець!`, 'success');
-            _io.to(room.code).emit('gameOver', { winner: alive[0], state: sanitize(state) });
+            if (_onGameOver) { _onGameOver(room); return; }
+            const champ = state.players.find(p => !p.bankrupt);
+            addLog(state, `🏆 ${champ.name} — переможець!`, 'success');
+            _io.to(room.code).emit('gameOver', { winner: champ, state: sanitize(state) });
             return;
         }
         _io.to(room.code).emit('stateUpdate', {
@@ -638,4 +658,5 @@ function startTurnTimer(room) {
 module.exports = {
     init, createGameState, processAction, sanitize, addLog,
     clearTurnTimer, clearTradeTimer, startTurnTimer, startTradeTimer,
+    autoPlayTurn,
 };

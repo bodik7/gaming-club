@@ -1,4 +1,5 @@
 // socket/handlers/gameLifecycle.js — startGame + restartGame
+const { clearAllRoomTimers } = require('../gameOver');
 
 module.exports = function makeGameLifecycleHandlers(io, roomStore, gameCtx) {
     const {
@@ -29,7 +30,10 @@ module.exports = function makeGameLifecycleHandlers(io, roomStore, gameCtx) {
         } else if (t === 'spy') {
             room.players.forEach(rp => { io.to(rp.socketId).emit('gameStarted', { state: sanitizeSpy(room.state, rp.index), myPlayerIndex: rp.index, gameType: 'spy' }); });
         } else {
-            io.to(room.code).emit('gameStarted', { state: sanitize(room.state), gameType: 'monopoly' });
+            const st = sanitize(room.state);
+            room.players.forEach(rp => {
+                if (rp.socketId) io.to(rp.socketId).emit('gameStarted', { state: st, myPlayerIndex: rp.index, gameType: 'monopoly' });
+            });
         }
     }
 
@@ -82,25 +86,60 @@ module.exports = function makeGameLifecycleHandlers(io, roomStore, gameCtx) {
         }
     }
 
+    // Хто реально лишився в кімнаті: боти та люди, чий сокет досі тут (не вийшли й не пішли в іншу кімнату)
+    function stillHere(room, rp) {
+        if (rp.isBot) return true;
+        if (rp.left || !rp.socketId) return false;
+        const s = io.sockets.sockets.get(rp.socketId);
+        return !!s && s.roomCode === room.code;
+    }
+
+    const MIN_PLAYERS = { durak: 2, tysyacha: 2, mafia: 5, bunker: 4, spy: 3, monopoly: 2 };
+    const MAX_PLAYERS = { durak: 6, tysyacha: 3, mafia: 15, bunker: 15, spy: 10, monopoly: 6 };
+
     function handleRestartGame(socket) {
         const room = roomStore.get(socket.roomCode);
-        if (!room) return;
+        if (!room || !room.started || socket.isSpectator || socket.playerIndex == null) return;
+        const me = room.players.find(p => p.index === socket.playerIndex);
+        if (!me || me.socketId !== socket.id) return;
+
+        const present = room.players.filter(rp => stillHere(room, rp));
+        const humans  = present.filter(rp => !rp.isBot);
 
         if (socket.playerIndex !== 0) {
             if (!room.restartVotes) room.restartVotes = new Set();
             room.restartVotes.add(socket.playerIndex);
-            const needed = Math.ceil(room.players.length / 2);
-            io.to(socket.roomCode).emit('restartVoteUpdate', { votes: room.restartVotes.size, total: room.players.length, needed });
-            if (room.restartVotes.size < needed) return;
-            room.restartVotes.clear();
-        } else {
-            if (room.restartVotes) room.restartVotes.clear();
+            // Голоси рахуємо лише від тих, хто ще в кімнаті
+            const humanIdx = new Set(humans.map(rp => rp.index));
+            const votes  = [...room.restartVotes].filter(i => humanIdx.has(i)).length;
+            const needed = Math.ceil(humans.length / 2);
+            io.to(socket.roomCode).emit('restartVoteUpdate', { votes, total: humans.length, needed });
+            if (votes < needed) return;
+        }
+        if (room.restartVotes) room.restartVotes.clear();
+
+        const gameType0 = room.state?.gameType || room.gameType;
+        const gt = MIN_PLAYERS[gameType0] ? gameType0 : 'monopoly';
+        if (present.length < MIN_PLAYERS[gt] || present.length > MAX_PLAYERS[gt]) {
+            io.to(socket.id).emit('error', `Для реваншу потрібно ${MIN_PLAYERS[gt]}–${MAX_PLAYERS[gt]} гравців (зараз у кімнаті ${present.length})`);
+            return;
         }
 
-        if (room.afkTimers) {
-            Object.values(room.afkTimers).forEach(t => clearTimeout(t));
-            room.afkTimers = {};
-        }
+        // Зупиняємо все від попередньої гри і прибираємо тих, хто пішов
+        clearAllRoomTimers(room);
+        room.players.forEach(rp => {
+            if (!rp.socketId) return;
+            const s = io.sockets.sockets.get(rp.socketId);
+            if (s) s.leave(`${room.code}_mafia`);
+        });
+        room.players = present.map((rp, i) => ({ ...rp, index: i }));
+        room.players.forEach(rp => {
+            if (!rp.socketId) return;
+            const s = io.sockets.sockets.get(rp.socketId);
+            if (s) s.playerIndex = rp.index;
+        });
+        room.finished = false;
+        room.lastActivityAt = Date.now();
 
         const gameType = room.state?.gameType || room.gameType;
         room.started = true;
@@ -119,7 +158,9 @@ module.exports = function makeGameLifecycleHandlers(io, roomStore, gameCtx) {
             clearTimeout(room.voteTimer);  clearTimeout(room.morningTimer);
             room.state = createMafiaState(room.players, room.settings || {});
             launchGame(io, room, 'mafia');
-            setTimeout(() => { if (room.state?.phase === 'role_reveal') startNightPhase(room); }, 25000);
+            getMafiaBotDecisions(room);
+            const mafiaState = room.state;
+            setTimeout(() => { if (room.state === mafiaState && room.state?.phase === 'role_reveal') startNightPhase(room); }, 25000);
         } else if (gameType === 'bunker') {
             clearBunkerTimer(room);
             room.state = createBunkerState(room.players, room.settings || {});

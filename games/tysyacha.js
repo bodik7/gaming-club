@@ -1,7 +1,8 @@
 const { shuffle, addLog } = require('./utils.js');
 
 let _io;
-function init(io) { _io = io; }
+let _onGameOver = null;
+function init(io, onGameOver) { _io = io; _onGameOver = onGameOver || null; }
 
 const T_SUITS    = ['♠','♣','♦','♥'];
 const T_RANKS    = ['9','J','Q','K','10','A'];
@@ -148,12 +149,13 @@ function processTysyachaAction(state, type, data, pidx) {
                 if (rank === 'Q' || rank === 'K') {
                     const partner = rank === 'Q' ? `K${suit}` : `Q${suit}`;
                     const alreadyDeclared = state.marriages[pidx]?.includes(suit);
-                    const trumpBlocks = state.trump && state.trump !== suit;
-                    if (player.hand.includes(partner) && !alreadyDeclared && !trumpBlocks) {
+                    // Кожен новий шлюб (свій чи чужий) рахується і робить козирем свою масть
+                    if (player.hand.includes(partner) && !alreadyDeclared) {
                         if (!state.marriages[pidx]) state.marriages[pidx] = [];
                         state.marriages[pidx].push(suit);
-                        if (!state.trump) state.trump = suit;
-                        state.log.unshift(`💍 ${player.name} оголошує ${suit} (+${T_MARRIAGE[suit]})`);
+                        const changed = state.trump && state.trump !== suit;
+                        state.trump = suit;
+                        state.log.unshift(`💍 ${player.name} оголошує ${suit} (+${T_MARRIAGE[suit]})${changed ? ` — козир тепер ${suit}` : ''}`);
                     }
                 }
             }
@@ -240,6 +242,10 @@ function tFinishRound(state) {
                 delta = -bid;
                 state.log.unshift(`❌ ${p.name}: набрав ${p.trickPts} < ${bid}, −${bid}`);
             }
+        } else if (p.onBarrel) {
+            // На бочці очки йдуть лише за виграну власну ставку
+            delta = 0;
+            state.log.unshift(`🛢️ ${p.name}: на бочці, очки не рахуються`);
         } else {
             delta = rnd;
             state.log.unshift(`${p.name}: +${rnd}`);
@@ -346,7 +352,7 @@ function startTysyachaTimer(room) {
     if (!room.started || !state || state.phase === 'gameover') return;
     state.turnDeadline = Date.now() + 60 * 1000;
     room.tysyachaTimer = setTimeout(() => {
-        if (!room.started || !room.state) return;
+        if (!room.started || !room.state || room.finished) return;
         const st = room.state;
         if (st.phase === 'gameover') return;
         const pidx = st.currentPlayer;
@@ -375,6 +381,7 @@ function startTysyachaTimer(room) {
 
         if (result?.event === 'tGameOver') {
             clearTysyachaTimer(room);
+            if (_onGameOver) { _onGameOver(room); return; }
             room.players.forEach(rp => _io.to(rp.socketId).emit('gameOver', {
                 winner: st.players[st.winner], state: sanitizeTysyacha(st, rp.index), gameType: 'tysyacha',
             }));

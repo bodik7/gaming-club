@@ -139,10 +139,24 @@ function onSpyTimeout(room, phase) {
     } else if (phase === 'voting') {
         resolveVoting(room);
     } else if (phase === 'spy_guess') {
-        // Шпигун не встиг — мирні перемагають
         addSpyLog(s, '⏱️ Шпигун не встиг назвати локацію');
-        endGame(room, 'town', 'Шпигун не назвав локацію вчасно');
+        afterCaughtSpyFailed(room, 'Шпигун не назвав локацію вчасно');
     }
+}
+
+// Спійманий (або той, хто ризикнув) шпигун не вгадав локацію.
+// Якщо є ще живі шпигуни — гра триває, інакше перемагають мирні.
+function afterCaughtSpyFailed(room, reason) {
+    const s = room.state;
+    const aliveSpies = s.players.filter(p => p.isSpy && p.isAlive);
+    if (aliveSpies.length === 0) {
+        endGame(room, 'town', reason);
+        return;
+    }
+    addSpyLog(s, `🕵️ Але серед вас ще є шпигун — обговорення триває`);
+    s.votes = {};
+    s.accusedId = null;
+    startSpyPhase(room, 'discussion');
 }
 
 // ── Лог ────────────────────────────────────
@@ -207,6 +221,8 @@ function resolveVoting(room) {
 function endGame(room, winner, reason) {
     clearSpyTimer(room);
     const s = room.state;
+    if (s.phase === 'result') return;
+    room.finished = true;
     s.phase = 'result';
     s.winner = winner;
     s.revealedSpy = true;
@@ -283,8 +299,11 @@ function processSpyAction(room, type, data, pidx) {
         }
 
         case 'spy_location_guess': {
-            if (s.phase !== 'spy_guess' && s.phase !== 'discussion') break;
             if (!p.isSpy) break;
+            // У фазі вгадування говорить лише спійманий шпигун; в обговоренні — будь-який живий шпигун
+            if (s.phase === 'spy_guess') { if (pidx !== s.accusedId) break; }
+            else if (s.phase === 'discussion') { if (!p.isAlive) break; }
+            else break;
             const guessId = Number(data.locationId);
             const guessName = SPY_LOCATIONS[guessId]?.name;
             if (!guessName) break;
@@ -292,8 +311,13 @@ function processSpyAction(room, type, data, pidx) {
                 addSpyLog(s, `🎯 ${p.name} правильно назвав локацію: ${guessName}! Шпигун перемагає!`);
                 endGame(room, 'spy', `Шпигун вгадав локацію — ${guessName}`);
             } else {
-                addSpyLog(s, `❌ ${p.name} помилився: ${guessName} (правильно: ${s.location})`);
-                endGame(room, 'town', `Шпигун помилився з локацією`);
+                // Правильну локацію не показуємо, якщо гра може тривати (інший шпигун ще в грі)
+                p.isAlive = false;
+                const othersLeft = s.players.some(pl => pl.isSpy && pl.isAlive);
+                addSpyLog(s, othersLeft
+                    ? `❌ ${p.name} помилився з локацією і вибуває`
+                    : `❌ ${p.name} помилився: ${guessName} (правильно: ${s.location})`);
+                afterCaughtSpyFailed(room, 'Шпигун помилився з локацією');
             }
             return;
         }

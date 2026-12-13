@@ -618,6 +618,7 @@ function eliminatePlayers(room, toEliminate) {
     const remaining = s.players.filter(p => p.isAlive);
     if (remaining.length <= s.bunkerCapacity) {
         s.phase        = 'end_game';
+        room.finished  = true;
         s.winner       = remaining.map(p => p.id);
         s.timeDeadline = null;
         s.tiebreaker   = null;

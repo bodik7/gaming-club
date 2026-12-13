@@ -203,6 +203,150 @@ test('звичайний хід без банкрутства хід не пер
     assertEqual(st.currentPlayerIndex, 0);
 });
 
+test('кидок заблоковано, поки не сплачено оренду', () => {
+    const st = monoState(2);
+    st.pendingAction = 'payRent'; st.pendingData = { pos: 1, rent: 10, ownerId: 1 };
+    const pos = st.players[0].position;
+    withDice(1, 1, () => monopoly.processAction(st, 'rollDice', {}));
+    assertEqual(st.players[0].position, pos);
+    assertEqual(st.pendingAction, 'payRent');
+});
+
+test('аукціон: після пасу хід переходить до наступного в колі, навіть коли лічильник перейшов коло', () => {
+    const st = monoState(4);
+    st.auctionState = { cell: { pos: 1, price: 60, name: 'X' }, currentBid: 30, currentBidder: null, active: [1, 2, 3], turnIdx: 0, declinerId: 0 };
+    monopoly.processAction(st, 'auctionBid', { bid: 31 }); // 1
+    monopoly.processAction(st, 'auctionBid', { bid: 32 }); // 2
+    monopoly.processAction(st, 'auctionBid', { bid: 33 }); // 3
+    monopoly.processAction(st, 'auctionBid', { bid: 34 }); // 1, тепер черга гравця 2
+    const a = st.auctionState;
+    assertEqual(a.active[a.turnIdx % a.active.length], 2);
+    monopoly.processAction(st, 'auctionPass', {});          // 2 пасує
+    assertEqual(a.active[a.turnIdx % a.active.length], 3);
+});
+
+test('таймер ходу: гравець кинув і не заплатив оренду — оренду сплачено, хід передано', () => {
+    const st = monoState(2);
+    st.hasRolled = true;
+    st.pendingAction = 'payRent'; st.pendingData = { pos: 1, rent: 10, ownerId: 1 };
+    monopoly.autoPlayTurn(st, {});
+    assertEqual(st.players[0].money, 1490);
+    assertEqual(st.players[1].money, 1510);
+    assertEqual(st.currentPlayerIndex, 1);
+});
+
+test('таймер ходу: гравець кинув і не вирішив з купівлею — запускається аукціон', () => {
+    const st = monoState(3);
+    st.hasRolled = true;
+    st.pendingAction = 'offerPurchase'; st.pendingData = { pos: 1 };
+    monopoly.autoPlayTurn(st, {});
+    assert(st.auctionState, 'аукціон мав початись');
+    assertEqual(st.pendingAction, null);
+});
+
+test('угода з від\'ємною сумою відхиляється', () => {
+    const st = monoState(2);
+    monopoly.processAction(st, 'offerTrade', { toIdx: 1, offerMoney: -500 });
+    assertEqual(st.pendingTrade, null);
+});
+
+console.log('\n── Дурак: роздача ──');
+test('6 гравців: кожен отримує 6 карт, відкритого козиря не лишається', () => {
+    for (let k = 0; k < 20; k++) {
+        const st = createDurakState(Array.from({ length: 6 }, (_, i) => ({ name: 'p' + i })));
+        assert(st.players.every(p => p.hand.length === 6), st.players.map(p => p.hand.length).join(','));
+        assertEqual(st.deck.length, 0);
+        assertEqual(st.trumpCard, null);
+        assert(st.players[5].hand.some(c => c.endsWith(st.trump)), 'останній гравець має отримати нижню карту-козир');
+    }
+});
+
+test('5 гравців: козир — нижня карта колоди, її добирають останньою', () => {
+    const st = createDurakState(Array.from({ length: 5 }, (_, i) => ({ name: 'p' + i })));
+    assertEqual(st.deck.length, 6);
+    assertEqual(st.deck[0], st.trumpCard);
+    assert(st.trumpCard.endsWith(st.trump));
+});
+
+console.log('\n── Тисяча: шлюби і бочка ──');
+const tys = require('../games/tysyacha');
+tys.init(mockIo);
+
+function tysPlaying() {
+    const st = tys.createTysyachaState([{ name: 'A' }, { name: 'B' }]);
+    st.phase = 'playing'; st.currentPlayer = 0; st.trick = { cards: [], leader: 0 };
+    st.auction.winner = 0; st.declaredBid = 100; st.talon = [];
+    return st;
+}
+
+test('другий шлюб іншої масті рахується і змінює козир', () => {
+    const st = tysPlaying();
+    st.players[0].hand = ['K♥', 'Q♥', 'K♠', 'Q♠', '9♦'];
+    st.players[1].hand = ['A♥', 'A♠', '9♣', '10♣', 'J♦'];
+    tys.processTysyachaAction(st, 'tPlayCard', { card: 'K♥' }, 0);
+    assertEqual(st.trump, '♥');
+    tys.processTysyachaAction(st, 'tPlayCard', { card: 'A♥' }, 1); // B бере
+    tys.processTysyachaAction(st, 'tPlayCard', { card: '9♣' }, 1);
+    tys.processTysyachaAction(st, 'tPlayCard', { card: '9♦' }, 0); // A скидає, B бере
+    tys.processTysyachaAction(st, 'tPlayCard', { card: '10♣' }, 1);
+    tys.processTysyachaAction(st, 'tPlayCard', { card: 'Q♥' }, 0); // козир — A бере
+    tys.processTysyachaAction(st, 'tPlayCard', { card: 'K♠' }, 0);
+    assertEqual(st.trump, '♠');
+    assertEqual(st.marriages[0].join(''), '♥♠');
+});
+
+test('гравець на бочці, який не грав ставку, не отримує очок за взятки', () => {
+    const st = tysPlaying();
+    st.players[1].onBarrel = true; st.players[1].score = 950; st.players[1].trickPts = 120;
+    st.players[0].hand = ['9♠'];
+    st.players[1].hand = ['A♠'];
+    tys.processTysyachaAction(st, 'tPlayCard', { card: '9♠' }, 0);
+    tys.processTysyachaAction(st, 'tPlayCard', { card: 'A♠' }, 1);
+    assertEqual(st.players[1].score, 950);
+    assert(st.phase !== 'gameover', 'гра не мала закінчитись перемогою B');
+});
+
+console.log('\n── Шпигун: два шпигуни ──');
+const spy = require('../games/spy');
+const { SPY_LOCATIONS } = require('../public/games/spy/locations.js');
+spy.init(mockIo, { saveGameStats() {}, saveGameHistory() {}, deleteRoom() {} });
+
+function spyRoom() {
+    const players = Array.from({ length: 10 }, (_, i) => ({ name: 'S' + i, index: i, socketId: null }));
+    const room = { code: 'T', players, state: spy.createSpyState(players, { locationId: 0 }) };
+    room.state.phase = 'discussion';
+    return room;
+}
+const wrongLoc = SPY_LOCATIONS.length > 1 ? 1 : 0;
+
+test('спійманий шпигун помилився з локацією, але другий шпигун у грі — гра триває', () => {
+    const room = spyRoom();
+    const [s1] = room.state.players.filter(p => p.isSpy);
+    s1.isAlive = false; room.state.accusedId = s1.id; room.state.phase = 'spy_guess';
+    spy.processSpyAction(room, 'spy_location_guess', { locationId: wrongLoc }, s1.id);
+    assertEqual(room.state.phase, 'discussion');
+    assert(!room.state.winner, 'переможця ще не має бути');
+    spy.clearSpyTimer(room);
+});
+
+test('у фазі вгадування локацію називає лише спійманий шпигун', () => {
+    const room = spyRoom();
+    const [s1, s2] = room.state.players.filter(p => p.isSpy);
+    s1.isAlive = false; room.state.accusedId = s1.id; room.state.phase = 'spy_guess';
+    spy.processSpyAction(room, 'spy_location_guess', { locationId: 0 }, s2.id);
+    assertEqual(room.state.phase, 'spy_guess');
+});
+
+test('останній шпигун помилився — перемагають мирні', () => {
+    const room = spyRoom();
+    const [s1, s2] = room.state.players.filter(p => p.isSpy);
+    s1.isAlive = false;
+    spy.processSpyAction(room, 'spy_location_guess', { locationId: wrongLoc }, s2.id);
+    assertEqual(room.state.phase, 'result');
+    assertEqual(room.state.winner, 'town');
+    assert(room.finished, 'кімната має бути позначена завершеною');
+});
+
 // ════════════════════════════════════════════
 // Підсумок
 // ════════════════════════════════════════════

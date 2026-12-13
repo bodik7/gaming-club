@@ -1,7 +1,8 @@
 const { shuffle, addLog } = require('./utils.js');
 
 let _io;
-function init(io) { _io = io; }
+let _onGameOver = null;
+function init(io, onGameOver) { _io = io; _onGameOver = onGameOver || null; }
 
 const D_RANKS    = ['6','7','8','9','10','J','Q','K','A'];
 const D_SUITS    = ['♠','♣','♦','♥'];
@@ -50,7 +51,7 @@ function dStartTurnTimer(room) {
     if (!state || state.phase === 'gameover') return;
     state.turnDeadline = Date.now() + DURAK_TURN_MS;
     room.durakTimer = setTimeout(() => {
-        if (!room.state || room.state.phase === 'gameover') return;
+        if (!room.state || room.state.phase === 'gameover' || room.finished) return;
         const s = room.state;
         let result = null;
         if (s.phase === 'attack') {
@@ -64,12 +65,16 @@ function dStartTurnTimer(room) {
             result = processDurakAction(s, 'dTake', {}, s.defender);
         } else if (s.phase === 'throw') {
             s.players.forEach((p, i) => {
-                if (i !== s.defender && !s.passedThrow.includes(i))
-                    processDurakAction(s, 'dPass', {}, i);
+                if (s.phase === 'throw' && i !== s.defender && !s.passedThrow.includes(i)) {
+                    const r = processDurakAction(s, 'dPass', {}, i);
+                    if (r) result = r;
+                }
             });
         }
-        if (result?.event === 'dGameOver') {
-            room.players.forEach(rp => _io.to(rp.socketId).emit('gameOver', { state: sanitizeDurak(s, rp.index) }));
+        if (result?.event === 'dGameOver' || s.phase === 'gameover') {
+            clearTimeout(room.durakTimer); room.durakTimer = null;
+            if (_onGameOver) { _onGameOver(room); return; }
+            room.players.forEach(rp => _io.to(rp.socketId).emit('gameOver', { state: sanitizeDurak(s, rp.index), gameType: 'durak' }));
         } else {
             emitDurakUpdate(room, null);
         }
@@ -77,14 +82,14 @@ function dStartTurnTimer(room) {
 }
 
 function createDurakState(roomPlayers, settings={}) {
-    const allCards = shuffle(D_SUITS.flatMap(s=>D_RANKS.map(r=>r+s)));
-    // Беремо козирь ДО роздачі — інакше при 6 гравцях (6×6=36) колода порожніє
-    // і trumpCard стає undefined, що крашить dSuit()
-    const trumpCard = allCards.pop();           // виймаємо останню карту
-    const trump = dSuit(trumpCard);
-    allCards.unshift(trumpCard);                // кладемо козирь «відкрито» знизу колоди
-    const deck = allCards;
-    const players = roomPlayers.map((rp,i)=>({ id:i, name:rp.name, hand:deck.splice(1,6), avatarId: rp.avatarId||null, avatarColor: rp.avatarColor||'#1a56db' }));
+    const deck = shuffle(D_SUITS.flatMap(s=>D_RANKS.map(r=>r+s)));
+    // Козир — нижня карта колоди (deck[0]); добирають згори (deck.pop()), тож її візьмуть останньою.
+    // Роздаємо по 6 згори кожному. При 6 гравцях колода закінчується на роздачі, і нижня карта
+    // (козир) дістається останньому гравцю — масть козиря лишається, відкритої карти вже немає.
+    const trumpCard0 = deck[0];
+    const trump = dSuit(trumpCard0);
+    const players = roomPlayers.map((rp,i)=>({ id:i, name:rp.name, hand:deck.splice(-6), avatarId: rp.avatarId||null, avatarColor: rp.avatarColor||'#1a56db' }));
+    const trumpCard = deck.length ? trumpCard0 : null;
     const attacker = dFindFirstAttacker(players, trump);
     return {
         gameType:'durak', mode: settings.mode||'podkidnoy',

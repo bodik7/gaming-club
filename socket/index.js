@@ -17,19 +17,11 @@ function isStr(v, max = 100) { return typeof v === 'string' && v.trim().length >
 
 const BAD_NAME_ERROR = 'Ім\'я: до 30 символів, без лапок, кутових дужок і знаків & ` \\';
 
-// Зупиняє всі таймери кімнати (усіх ігор), щоб після закриття не лишалось «живих» колбеків
-function clearAllRoomTimers(room) {
-    ['turnTimer', 'tradeTimer', 'tysyachaTimer', 'durakTimer', 'bunkerTimer', 'spyTimer',
-     'nightTimer', 'dayTimer', 'voteTimer', 'morningTimer'].forEach(k => {
-        if (room[k]) { clearTimeout(room[k]); room[k] = null; }
-    });
-    if (room.afkTimers) {
-        Object.values(room.afkTimers).forEach(t => clearTimeout(t));
-        room.afkTimers = {};
-    }
-}
+const { clearAllRoomTimers, connectedHumans, makeGameFinishers } = require('./gameOver');
 
 module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
+    // Завершення ігор: server.js передає готові finishers (ті самі, що й таймерам модулів)
+    if (!gameCtx.finishers) gameCtx = { ...gameCtx, finishers: makeGameFinishers(io, gameCtx) };
     const {
         // Monopoly
         createGameState, processAction, sanitize, addLog, nextPlayer,
@@ -47,6 +39,7 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
         createMafiaState, sanitizeMafia, emitMafiaUpdate, processMafiaAction,
         startNightPhase, startVotingPhase, resolveVoting,
         MAFIA_ROLE_LABELS, MAFIA_BALANCE, getMafiaBotDecisions,
+        finishers,
     } = gameCtx;
 
     const handleGameAction = makeGameActionHandler(io, roomStore, gameCtx);
@@ -184,20 +177,29 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
                 return;
             }
 
-            if (room.started && room.state?.gameType === 'bunker') {
-                const remainingHumans = room.players.filter(p => !p.isBot && p.index !== socket.playerIndex);
-                if (remainingHumans.length === 0) {
-                    clearBunkerTimer(room);
-                    io.to(socket.roomCode).emit('roomClosed', { reason: 'Усі гравці покинули гру' });
-                    roomStore.delete(socket.roomCode);
-                }
-                socket.leave(socket.roomCode);
+            if (room.started) {
+                // Гра йде або вже завершилась: гравець іде, але його місце в грі лишається
+                // (таймери ходять за нього). Головне — він більше не потрапить у реванш цієї кімнати.
+                const code = socket.roomCode;
+                const me = room.players.find(p => p.index === socket.playerIndex && p.socketId === socket.id);
+                if (me) { me.left = true; me.socketId = null; }
+                if (room.restartVotes) room.restartVotes.delete(socket.playerIndex);
+                socket.leave(code);
+                socket.leave(`${code}_mafia`);
                 socket.roomCode = null;
                 socket.playerIndex = null;
+                if (connectedHumans(io, room).length === 0) {
+                    clearAllRoomTimers(room);
+                    if (!room.finished) db.deleteRoom(code);
+                    io.to(code).emit('roomClosed', { reason: 'Усі гравці покинули гру' });
+                    roomStore.delete(code);
+                } else if (room.state?.gameType === 'bunker') {
+                    const sp = room.state.players[me?.index];
+                    if (sp) sp.isOnline = false;
+                    emitBunkerUpdate(room);
+                }
                 return;
             }
-
-            if (room.started) return;
 
             if (socket.playerIndex === 0) {
                 io.to(socket.roomCode).emit('roomClosed', { reason: 'Хост покинув кімнату' });
@@ -233,6 +235,18 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
             const me = room.players.find(p => p.index === socket.playerIndex);
             if (!me || me.isBot || me.socketId !== socket.id) return;
             const name = me.name || 'Гравець';
+            // Мафія: гра йде за таймерами, тож вихід одного гравця не має скасовувати її для всіх.
+            // Для всіх гру завершує лише хост; інші просто виходять.
+            if (room.started && !room.finished && room.state?.gameType === 'mafia' && me.index !== 0) {
+                me.left = true; me.socketId = null;
+                socket.leave(code);
+                socket.leave(`${code}_mafia`);
+                socket.roomCode = null;
+                socket.playerIndex = null;
+                socket.emit('gameAbandoned', { reason: 'Ти вийшов(ла) з гри' });
+                io.to(code).emit('playerDisconnected', { playerIndex: me.index });
+                return;
+            }
             clearAllRoomTimers(room);
             if (room.started) db.deleteRoom(code);
             io.to(code).emit('gameAbandoned', { reason: `${name} достроково завершив(ла) гру` });
@@ -251,7 +265,9 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
             if (!state || state.gameType === 'tysyacha') return;
             const pidx   = socket.playerIndex;
             const player = state.players[pidx];
-            if (!player || player.bankrupt) return;
+            if (!player || player.bankrupt || room.finished) return;
+            const rpMe = room.players.find(p => p.index === pidx && p.socketId === socket.id);
+            if (rpMe) { rpMe.left = true; rpMe.socketId = null; }
             player.properties.forEach(pos => {
                 state.cellState[pos].owner = null;
                 state.cellState[pos].houses = 0;
@@ -260,9 +276,32 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
             player.properties = [];
             player.money = 0;
             player.bankrupt = true;
-            state.pendingAction = null;
-            state.pendingData   = null;
-            state.pendingRent   = null;
+            // Скидаємо очікувану дію поточного гравця, якщо це був він або оренда йшла йому
+            if (state.currentPlayerIndex === pidx
+                || (state.pendingAction === 'payRent' && state.pendingData?.ownerId === pidx)) {
+                state.pendingAction = null;
+                state.pendingData   = null;
+                state.pendingRent   = null;
+            }
+            if (state.auctionState) {
+                const a = state.auctionState;
+                const cur = a.turnIdx % a.active.length;
+                const pos = a.active.indexOf(pidx);
+                if (pos !== -1) {
+                    a.active.splice(pos, 1);
+                    // Черга лишається за тим самим гравцем; якщо хід був у того, хто здався — переходить до наступного
+                    a.turnIdx = a.active.length ? (pos < cur ? cur - 1 : cur) % a.active.length : 0;
+                }
+                if (a.currentBidder === pidx) { a.currentBidder = null; a.currentBid = Math.floor(a.cell.price / 2); }
+                if (a.active.length === 0) state.auctionState = null;
+                else if (a.active.length === 1 && a.currentBidder !== null) awardAuction(state, a);
+            }
+            // Угода, де здається будь-яка зі сторін, більше не має сенсу
+            const tr = state.pendingTrade;
+            if (tr && (tr.fromIdx === pidx || tr.toIdx === pidx)) {
+                state.pendingTrade = null;
+                state.tradeDeadline = null;
+            }
             addLog(state, `🏳️ ${player.name} здав(ла)ся. Власність повернута банку.`, 'error');
             if (state.currentPlayerIndex === pidx) {
                 state.hasRolled = false;
@@ -275,19 +314,8 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
             socket.playerIndex = null;
             clearTurnTimer(room);
             clearTradeTimer(room);
-            const alive = state.players.filter(p => !p.bankrupt);
-            if (alive.length === 1) {
-                addLog(state, `🏆 ${alive[0].name} — переможець!`, 'success');
-                db.saveGameStats(room, rp => alive[0].name === state.players[rp.index]?.name);
-                db.saveGameHistory('monopoly', alive[0].name, state.round || 0,
-                    room.players.filter(p => p.username).map(rp => ({
-                        username: rp.username, name: rp.name,
-                        won: alive[0].name === state.players[rp.index]?.name,
-                    }))
-                );
-                db.deleteRoom(room.code);
-                io.to(code).emit('gameOver', { winner: alive[0], state: sanitize(state) });
-                roomStore.cleanup(code);
+            if (state.players.filter(p => !p.bankrupt).length === 1) {
+                finishers.finishMonopoly(room);
                 return;
             }
             startTurnTimer(room);
