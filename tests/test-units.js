@@ -120,6 +120,90 @@ test('sanitizeMafia: мирний не бачить ролей інших жив
 });
 
 // ════════════════════════════════════════════
+// МОНОПОЛІЯ
+// ════════════════════════════════════════════
+console.log('\n── Монополія ──');
+const monopoly = require('../games/monopoly');
+monopoly.init(mockIo);
+
+function monoState(n) {
+    return monopoly.createGameState(Array.from({ length: n }, (_, i) => ({ name: `Гравець${i + 1}`, socketId: `s${i}` })));
+}
+// Підміняє Math.random, щоб кубики випали d1 і d2
+function withDice(d1, d2, fn) {
+    const orig = Math.random; const seq = [(d1 - 1) / 6 + 0.01, (d2 - 1) / 6 + 0.01]; let i = 0;
+    Math.random = () => (i < seq.length ? seq[i++] : orig());
+    try { fn(); } finally { Math.random = orig; }
+}
+
+test('аукціон: якщо всі пасують без ставок, останній не отримує ділянку автоматично', () => {
+    const st = monoState(3);
+    st.pendingAction = 'offerPurchase'; st.pendingData = { pos: 1 };
+    monopoly.processAction(st, 'startAuction', {});
+    monopoly.processAction(st, 'auctionPass', {});
+    assert(st.auctionState, 'аукціон мав тривати для останнього учасника');
+    assertEqual(st.cellState[1].owner, null);
+    assert(st.players.every(p => p.money === 1500), 'гроші не мали змінитися');
+});
+
+test('аукціон: останній учасник може пасувати, і ділянка лишається вільною', () => {
+    const st = monoState(3);
+    st.pendingAction = 'offerPurchase'; st.pendingData = { pos: 1 };
+    monopoly.processAction(st, 'startAuction', {});
+    monopoly.processAction(st, 'auctionPass', {});
+    monopoly.processAction(st, 'auctionPass', {});
+    assertEqual(st.auctionState, null);
+    assertEqual(st.cellState[1].owner, null);
+});
+
+test('аукціон: останній учасник може зробити ставку і купити', () => {
+    const st = monoState(3);
+    st.pendingAction = 'offerPurchase'; st.pendingData = { pos: 1 };
+    monopoly.processAction(st, 'startAuction', {});
+    monopoly.processAction(st, 'auctionPass', {});
+    const lastId = st.auctionState.active[0];
+    monopoly.processAction(st, 'auctionBid', { bid: 31 });
+    assertEqual(st.cellState[1].owner, lastId);
+    assertEqual(st.players[lastId].money, 1500 - 31);
+});
+
+test('аукціон: виграє найвища ставка, коли решта пасує', () => {
+    const st = monoState(3);
+    st.pendingAction = 'offerPurchase'; st.pendingData = { pos: 1 };
+    monopoly.processAction(st, 'startAuction', {});
+    const firstId = st.auctionState.active[0];
+    monopoly.processAction(st, 'auctionBid', { bid: 40 });
+    monopoly.processAction(st, 'auctionPass', {});
+    assertEqual(st.cellState[1].owner, firstId);
+    assertEqual(st.players[firstId].money, 1500 - 40);
+});
+
+test('банкрутство на податку одразу передає хід наступному гравцю', () => {
+    const st = monoState(3);
+    st.players[0].money = 10;
+    withDice(1, 3, () => monopoly.processAction(st, 'rollDice', {}));
+    assert(st.players[0].bankrupt, 'гравець мав збанкрутувати');
+    assertEqual(st.currentPlayerIndex, 1);
+    assertEqual(st.hasRolled, false);
+});
+
+test('банкрутство після дубля не дає банкруту кидати ще раз', () => {
+    const st = monoState(3);
+    st.players[0].money = 10;
+    st.players[0].position = 2;
+    withDice(1, 1, () => monopoly.processAction(st, 'rollDice', {}));
+    assert(st.players[0].bankrupt, 'гравець мав збанкрутувати');
+    assertEqual(st.currentPlayerIndex, 1);
+});
+
+test('звичайний хід без банкрутства хід не передає', () => {
+    const st = monoState(3);
+    withDice(1, 3, () => monopoly.processAction(st, 'rollDice', {}));
+    assertEqual(st.players[0].money, 1300);
+    assertEqual(st.currentPlayerIndex, 0);
+});
+
+// ════════════════════════════════════════════
 // Підсумок
 // ════════════════════════════════════════════
 console.log(`\n${'─'.repeat(40)}`);
