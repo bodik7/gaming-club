@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const db  = require('../db');
 const { JWT_SECRET }       = require('../config');
 const { rateLimit }        = require('../middleware/auth');
+const { getSeatId, isSafePlayerName, normalizePlayerName } = require('../middleware/seat');
 const makeGameActionHandler   = require('./gameActions');
 const makeGameLifecycleHandlers = require('./handlers/gameLifecycle');
 const makeDisconnectHandler     = require('./handlers/disconnect');
@@ -13,6 +14,20 @@ const makeReconnectHandlers     = require('./handlers/reconnect');
 const _activeSessions = new Map();
 
 function isStr(v, max = 100) { return typeof v === 'string' && v.trim().length > 0 && v.length <= max; }
+
+const BAD_NAME_ERROR = 'Ім\'я: до 30 символів, без лапок, кутових дужок і знаків & ` \\';
+
+// Зупиняє всі таймери кімнати (усіх ігор), щоб після закриття не лишалось «живих» колбеків
+function clearAllRoomTimers(room) {
+    ['turnTimer', 'tradeTimer', 'tysyachaTimer', 'durakTimer', 'bunkerTimer', 'spyTimer',
+     'nightTimer', 'dayTimer', 'voteTimer', 'morningTimer'].forEach(k => {
+        if (room[k]) { clearTimeout(room[k]); room[k] = null; }
+    });
+    if (room.afkTimers) {
+        Object.values(room.afkTimers).forEach(t => clearTimeout(t));
+        room.afkTimers = {};
+    }
+}
 
 module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
     const {
@@ -95,16 +110,18 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
                 const user = await db.getUser(payload.username);
                 socket.avatarId    = user?.avatar_id    || null;
                 socket.avatarColor = user?.avatar_color || '#1a56db';
-                // Адмін: або is_admin=1 у БД, або JWT містить isAdmin (для тестів/dev)
-                socket.isAdmin = Number(user?.is_admin) === 1 || (user === null && payload.isAdmin === true);
+                // Адмін — лише за is_admin=1 у БД (не за вмістом токена)
+                socket.isAdmin = Number(user?.is_admin) === 1;
                 if (typeof cb === 'function') cb({ ok: true, isAdmin: socket.isAdmin });
             } catch (e) {
                 if (typeof cb === 'function') cb({ ok: false });
             }
         });
 
-        socket.on('createRoom', ({ playerName, gameType = 'monopoly' }, cb) => {
-            if (!isStr(playerName, 30)) return;
+        socket.on('createRoom', ({ playerName, gameType = 'monopoly' } = {}, cb) => {
+            if (typeof cb !== 'function') return;
+            playerName = normalizePlayerName(playerName);
+            if (!isSafePlayerName(playerName)) return cb({ error: BAD_NAME_ERROR });
             const code  = generateCode();
             const gtype = ['tysyacha','mafia','durak','bunker','monopoly','spy'].includes(gameType) ? gameType : 'monopoly';
             // Spy — тільки для адміна (бета); в test-режимі дозволяємо всім
@@ -114,7 +131,7 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
             }
             const room  = {
                 code,
-                players: [{ socketId: socket.id, name: playerName, index: 0, username: socket.username || null, avatarId: socket.avatarId || null, avatarColor: socket.avatarColor || '#1a56db' }],
+                players: [{ socketId: socket.id, seatId: getSeatId(socket), name: playerName, index: 0, username: socket.username || null, avatarId: socket.avatarId || null, avatarColor: socket.avatarColor || '#1a56db' }],
                 started: false, state: null, gameType: gtype,
                 ready: new Set(), spectators: new Set(),
                 createdAt: Date.now(), lastActivityAt: Date.now(),
@@ -136,15 +153,18 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
             cb({ players: room.players.length, max: maxPlayers, gameType: room.gameType, started: room.started });
         });
 
-        socket.on('joinRoom', ({ code, playerName }, cb) => {
-            if (!isStr(code, 20) || !isStr(playerName, 30)) return cb({ error: 'Невірні дані' });
+        socket.on('joinRoom', ({ code, playerName } = {}, cb) => {
+            if (typeof cb !== 'function') return;
+            if (!isStr(code, 20)) return cb({ error: 'Невірні дані' });
+            playerName = normalizePlayerName(playerName);
+            if (!isSafePlayerName(playerName)) return cb({ error: BAD_NAME_ERROR });
             const room = roomStore.get(code);
             if (!room)        return cb({ error: 'Кімнату не знайдено' });
             if (room.started) return cb({ error: 'Гра вже почалась' });
             const maxPlayers = { tysyacha: 3, mafia: 15, durak: 6, bunker: 15, monopoly: 6, spy: 10 }[room.gameType] || 6;
             if (room.players.length >= maxPlayers) return cb({ error: `Кімната повна (макс ${maxPlayers})` });
             const idx = room.players.length;
-            room.players.push({ socketId: socket.id, name: playerName, index: idx, username: socket.username || null, avatarId: socket.avatarId || null, avatarColor: socket.avatarColor || '#1a56db' });
+            room.players.push({ socketId: socket.id, seatId: getSeatId(socket), name: playerName, index: idx, username: socket.username || null, avatarId: socket.avatarId || null, avatarColor: socket.avatarColor || '#1a56db' });
             socket.join(code);
             socket.roomCode = code;
             socket.playerIndex = idx;
@@ -208,7 +228,13 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
             const code = socket.roomCode;
             const room = roomStore.get(code);
             if (!room) return;
-            const name = room.players[socket.playerIndex]?.name || 'Гравець';
+            // Завершити гру може лише гравець цієї кімнати, а не глядач чи сторонній сокет
+            if (socket.isSpectator || socket.playerIndex == null) return;
+            const me = room.players.find(p => p.index === socket.playerIndex);
+            if (!me || me.isBot || me.socketId !== socket.id) return;
+            const name = me.name || 'Гравець';
+            clearAllRoomTimers(room);
+            if (room.started) db.deleteRoom(code);
             io.to(code).emit('gameAbandoned', { reason: `${name} достроково завершив(ла) гру` });
             room.players.forEach(p => {
                 const s = io.sockets.sockets.get(p.socketId);

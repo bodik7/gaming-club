@@ -16,19 +16,9 @@ const http    = require('http');
 const { Server } = require('socket.io');
 const path    = require('path');
 const fs      = require('fs');
+const { PORT } = require('./config'); // першим: читає .env
 const db      = require('./db');
-const { PORT } = require('./config');
-
-// Завантажуємо .env якщо є
-try {
-    const envPath = path.join(__dirname, '.env');
-    if (fs.existsSync(envPath)) {
-        fs.readFileSync(envPath, 'utf8').split('\n').forEach(line => {
-            const [k, ...v] = line.trim().split('=');
-            if (k && !k.startsWith('#') && !process.env[k]) process.env[k] = v.join('=');
-        });
-    }
-} catch {}
+const { seatCookieMiddleware } = require('./middleware/seat');
 
 const SW_VERSION = Date.now().toString(36);
 const app    = express();
@@ -36,6 +26,7 @@ const server = http.createServer(app);
 const io     = new Server(server);
 
 app.use(express.json());
+app.use(seatCookieMiddleware);
 
 // Service Worker з динамічною версією кешу
 app.get('/sw.js', (req, res) => {

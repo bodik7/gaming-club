@@ -508,7 +508,7 @@ function tryRejoin() {
             const list = document.getElementById('lobby-players-list');
             if (list && players) {
                 list.innerHTML = players.map((n, i) =>
-                    `<div>${i === 0 ? '👑 ' : ''}${n}</div>`
+                    `<div>${i === 0 ? '👑 ' : ''}${_esc(n)}</div>`
                 ).join('');
             }
         }
@@ -994,7 +994,7 @@ function findRoom() {
                     onmouseover="this.style.background='#e8f0fe';this.style.borderColor='#0057b7'"
                     onmouseout="this.style.background='#f8faff';this.style.borderColor='#e0e8f5'">
                     <div>
-                        <div style="font-weight:700;color:#004494;font-size:15px">${{monopoly:'🏦',tysyacha:'🃏',durak:'🂡',mafia:'🔫'}[r.gameType]||'🎮'} ${r.hostName}</div>
+                        <div style="font-weight:700;color:#004494;font-size:15px">${{monopoly:'🏦',tysyacha:'🃏',durak:'🂡',mafia:'🔫'}[r.gameType]||'🎮'} ${_esc(r.hostName)}</div>
                         <div style="font-size:12px;color:#999;margin-top:2px">${{monopoly:'Монополія',tysyacha:'Тисяча',durak:'Дурак',mafia:'Мафія'}[r.gameType]||r.gameType} · ${r.code}</div>
                     </div>
                     <div style="text-align:right">
@@ -1214,7 +1214,7 @@ socket.on('lobbyUpdate', ({ players, bots, gameType, avatars, ready }) => {
         <div class="${isNew ? 'lobby-player-row-new' : ''}" style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;gap:6px;animation-delay:${isNew ? (i - prevCount) * 0.06 + 's' : '0s'}">
             <div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">
                 ${avatarHtml || `<span style="font-size:16px">${isHost ? '👑' : isBot ? '🤖' : '🎮'}</span>`}
-                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${name}</span>
+                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_esc(name)}</span>
                 <span style="font-size:11px;flex-shrink:0;${isReady ? 'color:#4caf80' : 'color:rgba(255,255,255,0.28)'}">${isReady ? '✓ Готов' : '...'}</span>
             </div>
             <div style="display:flex;gap:4px;align-items:center;flex-shrink:0">

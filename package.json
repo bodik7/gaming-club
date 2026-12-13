@@ -9,7 +9,8 @@
     "test": "node tests/test-units.js",
     "test:socket": "node tests/test-socket.js",
     "test:spy": "NODE_ENV=test node tests/test-spy.js && NODE_ENV=test node tests/test-spy-extended.js",
-    "test:all": "node tests/test-units.js && node tests/test-socket.js"
+    "test:security": "node tests/test-security.js",
+    "test:all": "node tests/test-units.js && node tests/test-socket.js && node tests/test-security.js"
   },
   "dependencies": {
     "@libsql/client": "^0.17.3",

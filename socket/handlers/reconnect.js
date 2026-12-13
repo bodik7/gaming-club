@@ -1,4 +1,5 @@
 // socket/handlers/reconnect.js — rejoin, syncState, spectatorJoin
+const { getSeatId, normalizePlayerName } = require('../../middleware/seat');
 
 module.exports = function makeReconnectHandlers(io, roomStore, gameCtx) {
     const {
@@ -23,8 +24,12 @@ module.exports = function makeReconnectHandlers(io, roomStore, gameCtx) {
             return cb({ error: 'Невірні дані' });
         const room = roomStore.get(code);
         if (!room) return cb({ error: 'Кімнату не знайдено (можливо сервер перезапускався)' });
-        const rp = room.players.find(p => p.index === playerIndex && p.name === playerName);
-        if (!rp) return cb({ error: 'Гравця не знайдено в кімнаті' });
+        const rp = room.players.find(p => p.index === playerIndex && p.name === normalizePlayerName(playerName));
+        if (!rp || rp.isBot) return cb({ error: 'Гравця не знайдено в кімнаті' });
+        // Повернутись на місце може лише той самий браузер, що й зайшов на нього.
+        // Ім'я та номер видно всім, тож самі по собі вони не доводять, що це той гравець.
+        if (rp.seatId && rp.seatId !== getSeatId(socket))
+            return cb({ error: 'Це місце зайняте іншим гравцем' });
 
         rp.socketId = socket.id;
         socket.join(code);
