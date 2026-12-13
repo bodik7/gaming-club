@@ -128,7 +128,7 @@ function act(bot){
 
     if(!me?.hand?.length){
         // 0 карт — якщо у throw фазі і не захисник і не пасував — пасуємо
-        if(s.phase==='throw' && s.defender!==myIdx && !s.passedThrow.includes(myIdx)){
+        if((s.phase==='throw'||s.phase==='taking') && s.defender!==myIdx && !s.passedThrow.includes(myIdx)){
             bot.lastKey = key;
             emitAction(bot, 'dPass', {});
         }
@@ -138,7 +138,7 @@ function act(bot){
     const ph = s.phase;
     const isAtk   = ph==='attack' && s.attacker===myIdx;
     const isDef   = ph==='defend' && s.defender===myIdx;
-    const isThrow = ph==='throw'  && s.defender!==myIdx && !s.passedThrow.includes(myIdx);
+    const isThrow = (ph==='throw'||ph==='taking') && s.defender!==myIdx && !s.passedThrow.includes(myIdx);
 
     if(!isAtk && !isDef && !isThrow){
         // Діагностика: якщо це актор але нічого не може робити

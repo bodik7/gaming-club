@@ -255,7 +255,7 @@ function renderDHand(s){
     const ph = s.phase;
     const isAtk = ph==='attack' && s.attacker===dMyIdx;
     const isDef = ph==='defend' && s.defender===dMyIdx;
-    const isThrow = ph==='throw' && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
+    const isThrow = (ph==='throw'||ph==='taking') && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
     const canAct = isAtk||isDef||isThrow;
 
     const tableRanks = new Set(s.table.flatMap(t=>[dRank(t.attack), t.defense?dRank(t.defense):null].filter(Boolean)));
@@ -326,8 +326,8 @@ function renderDActionBar(s){
     const ph = s.phase;
     const isAtk   = ph==='attack' && s.attacker===dMyIdx;
     const isDef   = ph==='defend' && s.defender===dMyIdx;
-    const isThrow = ph==='throw'  && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
-    const waiting  = ph==='throw'  && s.passedThrow.includes(dMyIdx);
+    const isThrow = (ph==='throw'||ph==='taking') && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
+    const waiting  = (ph==='throw'||ph==='taking') && s.passedThrow.includes(dMyIdx);
 
     if(ph==='gameover'){ el.innerHTML=''; return; }
 
@@ -345,16 +345,20 @@ function renderDActionBar(s){
     }
     if(isThrow){
         const n = dSelCards.size;
-        el.innerHTML = `<span class="dab-label">➕ Підкидання</span>`
+        el.innerHTML = `<span class="dab-label">${ph==='taking'?`➕ ${s.players[s.defender]?.name||''} бере, підкиньте`:'➕ Підкидання'}</span>`
             + (n>0 ? `<span class="dab-sel">${[...dSelCards].join('  ')}</span>` : `<span class="dab-hint">Оберіть карту або Пас</span>`);
+        return;
+    }
+    if(ph==='taking' && s.defender===dMyIdx){
+        el.innerHTML = `<span class="dab-label">😵</span><span class="dab-wait">Ти береш карти. Інші ще можуть підкинути</span>`;
         return;
     }
     if(waiting){
         el.innerHTML = `<span class="dab-label">⏳</span><span class="dab-wait">Пас прийнятий</span>`;
         return;
     }
-    const who = s.players[ph==='defend' ? s.defender : s.attacker]?.name || '...';
-    const phLabel = {attack:'атакує',defend:'захищається',throw:'підкидає'}[ph]||'ходить';
+    const who = s.players[(ph==='defend'||ph==='taking') ? s.defender : s.attacker]?.name || '...';
+    const phLabel = {attack:'атакує',defend:'захищається',throw:'підкидає',taking:'бере, інші підкидають'}[ph]||'ходить';
     el.innerHTML = `<span class="dab-wait">⏳ ${who} ${phLabel}...</span>`;
 }
 
@@ -365,8 +369,8 @@ function renderDHandActions(s){
     const ph = s.phase;
     const isAtk   = ph==='attack' && s.attacker===dMyIdx;
     const isDef   = ph==='defend' && s.defender===dMyIdx;
-    const isThrow = ph==='throw'  && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
-    const waiting  = ph==='throw'  && s.passedThrow.includes(dMyIdx);
+    const isThrow = (ph==='throw'||ph==='taking') && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
+    const waiting  = (ph==='throw'||ph==='taking') && s.passedThrow.includes(dMyIdx);
 
     if(ph==='gameover'){
         const loser = s.loser!==null ? s.players[s.loser]?.name : null;
@@ -452,7 +456,7 @@ function dClickHandCard(card){
     const ph = s.phase;
     const isAtk   = ph==='attack' && s.attacker===dMyIdx;
     const isDef   = ph==='defend' && s.defender===dMyIdx;
-    const isThrow = ph==='throw'  && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
+    const isThrow = (ph==='throw'||ph==='taking') && s.defender!==dMyIdx && !s.passedThrow.includes(dMyIdx);
     if(!isAtk && !isDef && !isThrow) return;
 
     if(isDef){
@@ -664,7 +668,7 @@ function dActWithCard(card){
     const ph = s.phase, myIdx = dMyIdx;
     const isAtk   = ph==='attack' && s.attacker===myIdx;
     const isDef   = ph==='defend' && s.defender===myIdx;
-    const isThrow = ph==='throw'  && s.defender!==myIdx && !s.passedThrow.includes(myIdx);
+    const isThrow = (ph==='throw'||ph==='taking') && s.defender!==myIdx && !s.passedThrow.includes(myIdx);
 
     if(isAtk || isThrow){
         dSelCards.clear(); dSelCards.add(card);

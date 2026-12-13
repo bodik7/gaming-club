@@ -268,6 +268,54 @@ test('5 гравців: козир — нижня карта колоди, її 
     assert(st.trumpCard.endsWith(st.trump));
 });
 
+console.log('\n── Дурак: підкидання, коли захисник бере ──');
+function durakTakeSetup() {
+    const st = createDurakState([{ name: 'A' }, { name: 'B' }, { name: 'C' }]);
+    st.trump = '♥'; st.deck = ['K♣', 'K♦', 'K♠', 'Q♣', 'Q♦', 'Q♠'];
+    st.attacker = 0; st.defender = 1; st.phase = 'defend'; st.finished = []; st.passedThrow = [];
+    st.players[0].hand = ['6♠', '9♣'];
+    st.players[1].hand = ['7♦', '8♦', '10♦', 'J♦'];
+    st.players[2].hand = ['6♣', '6♦', 'A♣'];
+    st.table = [{ attack: '6♥', defense: null }];
+    return st;
+}
+test('після «Забрати» інші підкидають карти того ж рангу, і захисник забирає все', () => {
+    const st = durakTakeSetup();
+    processDurakAction(st, 'dTake', {}, 1);
+    assertEqual(st.phase, 'taking');
+    assertEqual(st.players[1].hand.length, 4);
+    processDurakAction(st, 'dPlay', { cards: ['6♣', '6♦'] }, 2);
+    assertEqual(st.table.length, 3);
+    assertEqual(st.phase, 'taking');
+    processDurakAction(st, 'dPlay', { cards: ['6♠'] }, 0);
+    // На столі 4 непобиті, у захисника 4 карти: місця більше немає, він одразу забирає
+    assertEqual(st.phase, 'attack');
+    assertEqual(st.players[1].hand.length, 8);
+    assertEqual(st.attacker, 2);
+});
+test('після «Забрати» не можна підкинути чужий ранг або більше, ніж карт у захисника', () => {
+    const st = durakTakeSetup();
+    processDurakAction(st, 'dTake', {}, 1);
+    processDurakAction(st, 'dPlay', { cards: ['A♣'] }, 2);
+    assertEqual(st.table.length, 1);
+    st.players[2].hand = ['6♣', '6♦', '6♠', 'A♣'];
+    st.players[0].hand = ['9♣'];
+    processDurakAction(st, 'dPlay', { cards: ['6♣', '6♦', '6♠', 'A♣'] }, 2);
+    assertEqual(st.table.length, 1);
+});
+test('після «Забрати» всі пасують: захисник забирає, хід переходить далі', () => {
+    const st = durakTakeSetup();
+    processDurakAction(st, 'dTake', {}, 1);
+    processDurakAction(st, 'dPass', {}, 0);
+    assertEqual(st.phase, 'taking');
+    processDurakAction(st, 'dPass', {}, 1); // захисник пасувати не може
+    assertEqual(st.phase, 'taking');
+    processDurakAction(st, 'dPass', {}, 2);
+    assertEqual(st.phase, 'attack');
+    assertEqual(st.players[1].hand.length, 5);
+    assertEqual(st.table.length, 0);
+});
+
 console.log('\n── Тисяча: шлюби і бочка ──');
 const tys = require('../games/tysyacha');
 tys.init(mockIo);

@@ -63,9 +63,10 @@ function dStartTurnTimer(room) {
             }
         } else if (s.phase === 'defend') {
             result = processDurakAction(s, 'dTake', {}, s.defender);
-        } else if (s.phase === 'throw') {
+        } else if (s.phase === 'throw' || s.phase === 'taking') {
+            const ph0 = s.phase;
             s.players.forEach((p, i) => {
-                if (s.phase === 'throw' && i !== s.defender && !s.passedThrow.includes(i)) {
+                if (s.phase === ph0 && i !== s.defender && !s.passedThrow.includes(i)) {
                     const r = processDurakAction(s, 'dPass', {}, i);
                     if (r) result = r;
                 }
@@ -111,8 +112,8 @@ function processDurakAction(state, type, data, pidx) {
         case 'dPlay': {
             const ph = state.phase;
             if(ph==='attack' && pidx!==state.attacker) break;
-            if(ph==='throw' && (pidx===state.defender || state.passedThrow.includes(pidx))) break;
-            if(ph!=='attack' && ph!=='throw') break;
+            if((ph==='throw'||ph==='taking') && (pidx===state.defender || state.passedThrow.includes(pidx))) break;
+            if(ph!=='attack' && ph!=='throw' && ph!=='taking') break;
             const { cards } = data||{};
             if(!cards?.length) break;
             const tableRanks = new Set(state.table.flatMap(t=>[dRank(t.attack), t.defense?dRank(t.defense):null].filter(Boolean)));
@@ -131,8 +132,12 @@ function processDurakAction(state, type, data, pidx) {
             const tmp=[...player.hand];
             for(const c of cards){ const i=tmp.indexOf(c); if(i===-1) return null; tmp.splice(i,1); }
             for(const c of cards){ player.hand.splice(player.hand.indexOf(c),1); state.table.push({attack:c,defense:null}); }
-            state.phase='defend'; state.passedThrow=[];
             addLog(state, ph==='attack'?`⚔️ ${player.name} ходить`:`➕ ${player.name} підкидає`);
+            if(ph==='taking'){
+                // Захисник уже вирішив забрати: підкинуте піде йому в руку разом з рештою.
+                return dTakingCheck(state);
+            }
+            state.phase='defend'; state.passedThrow=[];
             break;
         }
         case 'dBeat': {
@@ -152,10 +157,10 @@ function processDurakAction(state, type, data, pidx) {
         }
         case 'dTake': {
             if(state.phase!=='defend'||pidx!==state.defender) break;
-            player.hand.push(...state.table.flatMap(t=>[t.attack,t.defense].filter(Boolean)));
-            state.table=[];
-            addLog(state,`😵 ${player.name} забирає карти`);
-            return dAdvance(state, true);
+            // Спершу інші можуть підкинути карти тих самих рангів, потім захисник забирає все.
+            state.phase='taking'; state.passedThrow=[state.defender];
+            addLog(state,`😵 ${player.name} бере, інші можуть підкинути`);
+            return dTakingCheck(state);
         }
         case 'dTransfer': {
             if(state.mode!=='perevodnoj'||state.phase!=='defend'||pidx!==state.defender) break;
@@ -175,6 +180,11 @@ function processDurakAction(state, type, data, pidx) {
             const isEndTurn = state.phase==='attack' && pidx===state.attacker
                 && state.table.length>0 && state.table.every(t=>t.defense);
             if(isEndTurn) return dAdvance(state, false);
+            if(state.phase==='taking'){
+                if(pidx===state.defender) break;
+                if(!state.passedThrow.includes(pidx)) state.passedThrow.push(pidx);
+                return dTakingCheck(state);
+            }
             if(state.phase!=='throw'||pidx===state.defender) break;
             if(!state.passedThrow.includes(pidx)) state.passedThrow.push(pidx);
             state.players.forEach(p => {
@@ -188,6 +198,26 @@ function processDurakAction(state, type, data, pidx) {
         }
     }
     return null;
+}
+
+// Фаза «бере»: підкидати можна, поки є місце. Коли всі спасували або місця немає,
+// захисник забирає всі карти зі столу.
+function dTakingCheck(state) {
+    const def = state.players[state.defender];
+    const unbeaten = state.table.filter(t=>!t.defense).length;
+    const noRoom = state.table.length >= 6 || unbeaten >= def.hand.length;
+    state.players.forEach(p => {
+        if(p.id!==state.defender && !state.passedThrow.includes(p.id)
+            && (noRoom || p.hand.length===0 || state.finished.includes(p.id)))
+            state.passedThrow.push(p.id);
+    });
+    const nonDef = state.players.filter(p=>!state.finished.includes(p.id) && p.id!==state.defender);
+    if(!nonDef.every(p=>state.passedThrow.includes(p.id))) return null;
+    const n = state.table.flatMap(t=>[t.attack,t.defense].filter(Boolean)).length;
+    def.hand.push(...state.table.flatMap(t=>[t.attack,t.defense].filter(Boolean)));
+    state.table=[];
+    addLog(state,`😵 ${def.name} забирає карти (${n})`);
+    return dAdvance(state, true);
 }
 
 function dAdvance(state, defenderTook) {
