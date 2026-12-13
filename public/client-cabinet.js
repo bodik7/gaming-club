@@ -260,7 +260,7 @@ async function cabLoadAdmin() {
                     return `<tr style="${stale ? 'background:rgba(204,50,50,0.1)' : ''}">
                         <td><b>${r.code}</b></td>
                         <td>${GAME_LABELS[r.gameType] || r.gameType}</td>
-                        <td title="${r.playerNames?.join(', ')}">${r.players} 👤</td>
+                        <td title="${_esc((r.playerNames || []).join(', '))}">${r.players} 👤</td>
                         <td>${r.started ? '▶ Гра' : '⏳ Чекає'}</td>
                         <td style="font-size:11px;color:rgba(255,255,255,0.45)">${stale ? '⚠️ ' : ''}${ageMin}хв${idleMin !== ageMin ? ` / idle ${idleMin}хв` : ''}</td>
                         <td><button class="cab-admin-del-btn" onclick="cabKillRoom('${r.code}')">Закрити</button></td>

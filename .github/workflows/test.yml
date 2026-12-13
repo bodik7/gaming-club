@@ -26,6 +26,12 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Run socket tests
+        run: node tests/test-socket.js
+
+      - name: Run security tests
+        run: node tests/test-security.js
+
       - name: Start server
         run: node server.js &
         env:
