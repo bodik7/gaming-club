@@ -68,6 +68,7 @@ function disconnect(...sockets) {
 // ── Запуск сервера ────────────────────────────
 
 let serverInstance;
+let testRooms = null;
 
 async function startServer() {
     // Завантажуємо сервер і db окремо, щоб не блокувати
@@ -81,6 +82,7 @@ async function startServer() {
     const { PORT } = require('../config');
 
     const rooms = {};
+    testRooms = rooms;
     const roomStore = {
         get:    c => rooms[c],
         set:    (c, r) => { rooms[c] = r; },
@@ -325,6 +327,88 @@ async function runTests() {
             assert(money !== null || money === null, 'money не має бути undefined');
         }
         disconnect(p0, p1);
+    });
+
+    // Допоміжне: стартує Монополію на n гравців і повертає сокети та кімнату
+    async function startMonopoly(prefix, n) {
+        const socks = await Promise.all(Array.from({ length: n }, (_, i) => connect(`${prefix}${i}`)));
+        const r = await emit(socks[0], 'createRoom', { gameType: 'monopoly', playerName: `${prefix}0` });
+        for (let i = 1; i < n; i++) await emit(socks[i], 'joinRoom', { code: r.code, playerName: `${prefix}${i}` });
+        const started = socks.map(s => waitFor(s, 'gameStarted'));
+        socks[0].emit('startGame', {});
+        await Promise.all(started);
+        return { socks, code: r.code, room: testRooms[r.code] };
+    }
+    // Допоміжне: всі, крім переможця (індекс 0), банкрути — наступна дія завершує гру
+    async function forceMonopolyWin(socks, room) {
+        room.state.players.forEach((p, i) => { if (i !== 0) p.bankrupt = true; });
+        const over = waitFor(socks[0], 'gameOver');
+        socks[0].emit('action', { type: 'endTurn', data: {} });
+        return over;
+    }
+
+    await test('Монополія: після кінця гри реванш стартує (кімната не видаляється)', async () => {
+        const { socks, code, room } = await startMonopoly('rv', 2);
+        const over = await forceMonopolyWin(socks, room);
+        assertEqual(over.winner?.name, 'rv0');
+        assert(testRooms[code], 'кімната має лишитись для реваншу');
+        assert(room.finished, 'кімната має бути позначена завершеною');
+        const again = socks.map(s => waitFor(s, 'gameStarted'));
+        socks[0].emit('restartGame');
+        const [g0, g1] = await Promise.all(again);
+        assertEqual(g0.myPlayerIndex, 0);
+        assertEqual(g1.myPlayerIndex, 1);
+        assert(!testRooms[code].finished, 'після реваншу гра знову йде');
+        disconnect(...socks);
+    });
+
+    await test('Реванш без гравця, який вийшов після гри', async () => {
+        const { socks, code, room } = await startMonopoly('lv', 3);
+        await forceMonopolyWin(socks, room);
+        socks[2].emit('leaveRoom');
+        await new Promise(r => setTimeout(r, 150));
+        const again = [waitFor(socks[0], 'gameStarted'), waitFor(socks[1], 'gameStarted')];
+        let leaverGotIt = false;
+        socks[2].once('gameStarted', () => { leaverGotIt = true; });
+        socks[0].emit('restartGame');
+        const [g0] = await Promise.all(again);
+        assertEqual(g0.state.players.length, 2);
+        await new Promise(r => setTimeout(r, 150));
+        assert(!leaverGotIt, 'той, хто вийшов, не має потрапити в реванш');
+        assertEqual(testRooms[code].players.length, 2);
+        disconnect(...socks);
+    });
+
+    await test('Монополія: здача отримувача угоди скасовує угоду й запускає таймер ходу', async () => {
+        const { socks, room } = await startMonopoly('tr', 3);
+        room.state.pendingTrade = { fromIdx: 0, toIdx: 2, offerMoney: 10, offerProps: [], requestMoney: 0, requestProps: [] };
+        room.state.tradeDeadline = Date.now() + 20000;
+        const upd = waitFor(socks[0], 'stateUpdate');
+        socks[2].emit('surrenderMonopoly');
+        const u = await upd;
+        assertEqual(u.state.pendingTrade, null);
+        assert(u.state.turnDeadline, 'таймер ходу має знову працювати');
+        disconnect(...socks);
+    });
+
+    await test('Мафія: вихід не-хоста не скасовує гру для інших', async () => {
+        const [h, g] = await Promise.all([connect('mh'), connect('mg')]);
+        const r = await emit(h, 'createRoom', { gameType: 'mafia', playerName: 'Хост' });
+        await emit(g, 'joinRoom', { code: r.code, playerName: 'Гість' });
+        for (let i = 0; i < 3; i++) h.emit('addBot');
+        await new Promise(r => setTimeout(r, 150));
+        const started = [waitFor(h, 'gameStarted'), waitFor(g, 'gameStarted')];
+        h.emit('startGame', {});
+        await Promise.all(started);
+        let hostAbandoned = false;
+        h.once('gameAbandoned', () => { hostAbandoned = true; });
+        const left = waitFor(g, 'gameAbandoned');
+        g.emit('abandonGame');
+        await left;
+        await new Promise(r => setTimeout(r, 200));
+        assert(!hostAbandoned, 'хост не мав отримати скасування гри');
+        assert(testRooms[r.code], 'гра має тривати');
+        disconnect(h, g);
     });
 }
 

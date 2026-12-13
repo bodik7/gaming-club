@@ -1,5 +1,7 @@
 // socket/handlers/disconnect.js
 
+const { bunkerCheckProgress } = require('../../games/bunker');
+
 module.exports = function makeDisconnectHandler(io, roomStore, db, gameCtx) {
     const {
         addLog, awardAuction, sanitize,
@@ -124,6 +126,8 @@ module.exports = function makeDisconnectHandler(io, roomStore, db, gameCtx) {
                         else emitBunkerUpdate(r);
                     }
                 }
+                // Інших відключених гравців теж не чекаємо
+                bunkerCheckProgress(r);
             }, 30_000);
 
             setTimeout(() => {

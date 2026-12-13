@@ -864,6 +864,12 @@ function confirmAbandonGame() {
 
 function _showQuitOverlay() {
     if (document.getElementById('quit-overlay')) return;
+    // Мафію для всіх завершує лише хост; інші просто виходять, а гра йде далі
+    const isMafia  = !document.getElementById('mafia-screen')?.classList.contains('hidden');
+    const soloExit = isMafia && myPlayerIndex !== 0;
+    const qTitle = soloExit ? 'Вийти з гри?' : 'Завершити гру?';
+    const qText  = soloExit ? 'Ти вийдеш, а інші гравці продовжать.' : 'Гра буде скасована для всіх гравців.';
+    const qBtn   = soloExit ? 'Вийти' : 'Завершити';
     const ov = document.createElement('div');
     ov.id = 'quit-overlay';
     ov.style.cssText = `position:fixed;inset:0;background:rgba(0,0,0,0.82);
@@ -873,15 +879,15 @@ function _showQuitOverlay() {
         <div style="background:#1a1a2e;border:1px solid rgba(255,255,255,0.15);border-radius:16px;
                     padding:28px 32px;max-width:340px;width:90%;text-align:center">
             <div style="font-size:32px;margin-bottom:12px">🚪</div>
-            <div style="font-size:18px;font-weight:700;color:#fff;margin-bottom:8px">Завершити гру?</div>
+            <div style="font-size:18px;font-weight:700;color:#fff;margin-bottom:8px">${qTitle}</div>
             <div style="font-size:13px;color:rgba(255,255,255,0.5);margin-bottom:24px">
-                Гра буде скасована для всіх гравців.
+                ${qText}
             </div>
             <div style="display:flex;gap:10px;justify-content:center">
                 <button onclick="_doAbandon()" style="
                     background:#b71c1c;color:#fff;border:none;border-radius:8px;
                     padding:11px 22px;font-size:14px;font-weight:700;cursor:pointer">
-                    Завершити
+                    ${qBtn}
                 </button>
                 <button onclick="_closeQuitOverlay()" style="
                     background:rgba(255,255,255,0.1);color:#fff;border:1px solid rgba(255,255,255,0.2);
@@ -1335,7 +1341,14 @@ socket.on('duplicateSession', () => {
 });
 
 socket.on('gameStarted', ({ state, gameType, myPlayerIndex: mpi }) => {
-    if (mpi !== undefined) myPlayerIndex = mpi;
+    if (mpi !== undefined) {
+        myPlayerIndex = mpi;
+        // На реванші номери гравців можуть зсунутись (хтось пішов) — оновлюємо збережене місце
+        try {
+            const sess = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+            if (sess && sess.playerIndex !== mpi) saveSession(sess.code, mpi, sess.playerName);
+        } catch (e) {}
+    }
     // Бункер — React SPA на /bunker; редіректимо туди зі збереженою сесією
     if (gameType === 'bunker' || state?.gameType === 'bunker') {
         location.replace('/bunker');

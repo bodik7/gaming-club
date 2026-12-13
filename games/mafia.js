@@ -591,6 +591,7 @@ module.exports = {
     emitMafiaUpdate,
     processMafiaAction,
     startNightPhase,
+    startDayPhase,
     startVotingPhase,
     resolveVoting,
     MAFIA_ROLE_LABELS,

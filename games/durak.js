@@ -1,7 +1,8 @@
 const { shuffle, addLog } = require('./utils.js');
 
 let _io;
-function init(io) { _io = io; }
+let _onGameOver = null;
+function init(io, onGameOver) { _io = io; _onGameOver = onGameOver || null; }
 
 const D_RANKS    = ['6','7','8','9','10','J','Q','K','A'];
 const D_SUITS    = ['♠','♣','♦','♥'];
@@ -50,7 +51,7 @@ function dStartTurnTimer(room) {
     if (!state || state.phase === 'gameover') return;
     state.turnDeadline = Date.now() + DURAK_TURN_MS;
     room.durakTimer = setTimeout(() => {
-        if (!room.state || room.state.phase === 'gameover') return;
+        if (!room.state || room.state.phase === 'gameover' || room.finished) return;
         const s = room.state;
         let result = null;
         if (s.phase === 'attack') {
@@ -62,14 +63,19 @@ function dStartTurnTimer(room) {
             }
         } else if (s.phase === 'defend') {
             result = processDurakAction(s, 'dTake', {}, s.defender);
-        } else if (s.phase === 'throw') {
+        } else if (s.phase === 'throw' || s.phase === 'taking') {
+            const ph0 = s.phase;
             s.players.forEach((p, i) => {
-                if (i !== s.defender && !s.passedThrow.includes(i))
-                    processDurakAction(s, 'dPass', {}, i);
+                if (s.phase === ph0 && i !== s.defender && !s.passedThrow.includes(i)) {
+                    const r = processDurakAction(s, 'dPass', {}, i);
+                    if (r) result = r;
+                }
             });
         }
-        if (result?.event === 'dGameOver') {
-            room.players.forEach(rp => _io.to(rp.socketId).emit('gameOver', { state: sanitizeDurak(s, rp.index) }));
+        if (result?.event === 'dGameOver' || s.phase === 'gameover') {
+            clearTimeout(room.durakTimer); room.durakTimer = null;
+            if (_onGameOver) { _onGameOver(room); return; }
+            room.players.forEach(rp => _io.to(rp.socketId).emit('gameOver', { state: sanitizeDurak(s, rp.index), gameType: 'durak' }));
         } else {
             emitDurakUpdate(room, null);
         }
@@ -77,14 +83,14 @@ function dStartTurnTimer(room) {
 }
 
 function createDurakState(roomPlayers, settings={}) {
-    const allCards = shuffle(D_SUITS.flatMap(s=>D_RANKS.map(r=>r+s)));
-    // Беремо козирь ДО роздачі — інакше при 6 гравцях (6×6=36) колода порожніє
-    // і trumpCard стає undefined, що крашить dSuit()
-    const trumpCard = allCards.pop();           // виймаємо останню карту
-    const trump = dSuit(trumpCard);
-    allCards.unshift(trumpCard);                // кладемо козирь «відкрито» знизу колоди
-    const deck = allCards;
-    const players = roomPlayers.map((rp,i)=>({ id:i, name:rp.name, hand:deck.splice(1,6), avatarId: rp.avatarId||null, avatarColor: rp.avatarColor||'#1a56db' }));
+    const deck = shuffle(D_SUITS.flatMap(s=>D_RANKS.map(r=>r+s)));
+    // Козир — нижня карта колоди (deck[0]); добирають згори (deck.pop()), тож її візьмуть останньою.
+    // Роздаємо по 6 згори кожному. При 6 гравцях колода закінчується на роздачі, і нижня карта
+    // (козир) дістається останньому гравцю — масть козиря лишається, відкритої карти вже немає.
+    const trumpCard0 = deck[0];
+    const trump = dSuit(trumpCard0);
+    const players = roomPlayers.map((rp,i)=>({ id:i, name:rp.name, hand:deck.splice(-6), avatarId: rp.avatarId||null, avatarColor: rp.avatarColor||'#1a56db' }));
+    const trumpCard = deck.length ? trumpCard0 : null;
     const attacker = dFindFirstAttacker(players, trump);
     return {
         gameType:'durak', mode: settings.mode||'podkidnoy',
@@ -106,8 +112,8 @@ function processDurakAction(state, type, data, pidx) {
         case 'dPlay': {
             const ph = state.phase;
             if(ph==='attack' && pidx!==state.attacker) break;
-            if(ph==='throw' && (pidx===state.defender || state.passedThrow.includes(pidx))) break;
-            if(ph!=='attack' && ph!=='throw') break;
+            if((ph==='throw'||ph==='taking') && (pidx===state.defender || state.passedThrow.includes(pidx))) break;
+            if(ph!=='attack' && ph!=='throw' && ph!=='taking') break;
             const { cards } = data||{};
             if(!cards?.length) break;
             const tableRanks = new Set(state.table.flatMap(t=>[dRank(t.attack), t.defense?dRank(t.defense):null].filter(Boolean)));
@@ -126,8 +132,12 @@ function processDurakAction(state, type, data, pidx) {
             const tmp=[...player.hand];
             for(const c of cards){ const i=tmp.indexOf(c); if(i===-1) return null; tmp.splice(i,1); }
             for(const c of cards){ player.hand.splice(player.hand.indexOf(c),1); state.table.push({attack:c,defense:null}); }
-            state.phase='defend'; state.passedThrow=[];
             addLog(state, ph==='attack'?`⚔️ ${player.name} ходить`:`➕ ${player.name} підкидає`);
+            if(ph==='taking'){
+                // Захисник уже вирішив забрати: підкинуте піде йому в руку разом з рештою.
+                return dTakingCheck(state);
+            }
+            state.phase='defend'; state.passedThrow=[];
             break;
         }
         case 'dBeat': {
@@ -147,10 +157,10 @@ function processDurakAction(state, type, data, pidx) {
         }
         case 'dTake': {
             if(state.phase!=='defend'||pidx!==state.defender) break;
-            player.hand.push(...state.table.flatMap(t=>[t.attack,t.defense].filter(Boolean)));
-            state.table=[];
-            addLog(state,`😵 ${player.name} забирає карти`);
-            return dAdvance(state, true);
+            // Спершу інші можуть підкинути карти тих самих рангів, потім захисник забирає все.
+            state.phase='taking'; state.passedThrow=[state.defender];
+            addLog(state,`😵 ${player.name} бере, інші можуть підкинути`);
+            return dTakingCheck(state);
         }
         case 'dTransfer': {
             if(state.mode!=='perevodnoj'||state.phase!=='defend'||pidx!==state.defender) break;
@@ -170,6 +180,11 @@ function processDurakAction(state, type, data, pidx) {
             const isEndTurn = state.phase==='attack' && pidx===state.attacker
                 && state.table.length>0 && state.table.every(t=>t.defense);
             if(isEndTurn) return dAdvance(state, false);
+            if(state.phase==='taking'){
+                if(pidx===state.defender) break;
+                if(!state.passedThrow.includes(pidx)) state.passedThrow.push(pidx);
+                return dTakingCheck(state);
+            }
             if(state.phase!=='throw'||pidx===state.defender) break;
             if(!state.passedThrow.includes(pidx)) state.passedThrow.push(pidx);
             state.players.forEach(p => {
@@ -183,6 +198,26 @@ function processDurakAction(state, type, data, pidx) {
         }
     }
     return null;
+}
+
+// Фаза «бере»: підкидати можна, поки є місце. Коли всі спасували або місця немає,
+// захисник забирає всі карти зі столу.
+function dTakingCheck(state) {
+    const def = state.players[state.defender];
+    const unbeaten = state.table.filter(t=>!t.defense).length;
+    const noRoom = state.table.length >= 6 || unbeaten >= def.hand.length;
+    state.players.forEach(p => {
+        if(p.id!==state.defender && !state.passedThrow.includes(p.id)
+            && (noRoom || p.hand.length===0 || state.finished.includes(p.id)))
+            state.passedThrow.push(p.id);
+    });
+    const nonDef = state.players.filter(p=>!state.finished.includes(p.id) && p.id!==state.defender);
+    if(!nonDef.every(p=>state.passedThrow.includes(p.id))) return null;
+    const n = state.table.flatMap(t=>[t.attack,t.defense].filter(Boolean)).length;
+    def.hand.push(...state.table.flatMap(t=>[t.attack,t.defense].filter(Boolean)));
+    state.table=[];
+    addLog(state,`😵 ${def.name} забирає карти (${n})`);
+    return dAdvance(state, true);
 }
 
 function dAdvance(state, defenderTook) {

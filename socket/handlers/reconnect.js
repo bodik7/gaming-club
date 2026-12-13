@@ -32,6 +32,7 @@ module.exports = function makeReconnectHandlers(io, roomStore, gameCtx) {
             return cb({ error: 'Це місце зайняте іншим гравцем' });
 
         rp.socketId = socket.id;
+        rp.left = false;
         socket.join(code);
         socket.roomCode    = code;
         socket.playerIndex = playerIndex;

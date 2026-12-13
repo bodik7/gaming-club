@@ -371,7 +371,11 @@ function renderTHand(s) {
     const myTurn   = s.phase === 'playing' && s.currentPlayer === tMyIdx && !tTrickShowing;
     const trickStarted = myTurn && (s.trick?.cards?.length ?? 0) > 0;
     const leadSuit = trickStarted ? s.trick.cards[0].card.slice(-1) : null;
-    const mustFollowSuit = leadSuit != null && me.hand.some(c => c.slice(-1) === leadSuit);
+    const hasLeadSuit = leadSuit != null && me.hand.some(c => c.slice(-1) === leadSuit);
+    // Немає масті ходу — треба козиряти, якщо є козир
+    const mustTrump = leadSuit != null && !hasLeadSuit && !!s.trump && me.hand.some(c => c.slice(-1) === s.trump);
+    const reqSuit = hasLeadSuit ? leadSuit : (mustTrump ? s.trump : null);
+    const mustFollowSuit = reqSuit != null;
 
     el.innerHTML = sorted.map(card => {
         const rank = card.slice(0, -1);
@@ -380,7 +384,7 @@ function renderTHand(s) {
         const sel   = card === tSelectedCard;
 
         // Чи може ця карта бути зіграна прямо зараз
-        const isLeadSuit    = leadSuit != null && suit === leadSuit;
+        const isLeadSuit    = reqSuit != null && suit === reqSuit;
         const canPlayThisCard = myTurn && (!mustFollowSuit || isLeadSuit);
 
         // CSS класи
@@ -394,7 +398,7 @@ function renderTHand(s) {
         ].filter(Boolean).join(' ');
 
         // Значок шлюбу — показуємо що шлюб оголоситься автоматично
-        const canMarry = (myTurn || inTalon) && !trickStarted && tHasMarriagePartner(card, me.hand);
+        const canMarry = (myTurn || inTalon) && !trickStarted && s.tricksDone !== 0 && tHasMarriagePartner(card, me.hand);
 
         const cardIdx = sorted.indexOf(card);
         const dealDelay = tDealing ? `animation-delay:${cardIdx * 90}ms` : '';
@@ -603,15 +607,13 @@ function tSelectCard(card) {
     if (s.phase !== 'playing' || s.currentPlayer !== tMyIdx) return;
     if (tTrickShowing) return;
     if ((s.trick?.cards?.length ?? 0) > 0) {
-        const leadSuit   = s.trick.cards[0].card.slice(-1);
-        const me         = s.players[tMyIdx];
-        const mustFollow = me?.hand?.some(c => c.slice(-1) === leadSuit);
-        if (mustFollow && card.slice(-1) !== leadSuit) {
-            // Підказка: потрібно йти в масть
+        const req = tRequiredSuit(s, s.players[tMyIdx]);
+        if (req && card.slice(-1) !== req.suit) {
+            // Підказка: потрібно йти в масть або козиряти
             const ab = document.getElementById('t-action-bar');
             if (ab) {
                 const prev = ab.innerHTML;
-                ab.innerHTML = `<div class="t-bar-hint" style="color:#ffb74d">Потрібно йти в масть&nbsp;${s.trick.cards[0].card.slice(-1)}</div>`;
+                ab.innerHTML = `<div class="t-bar-hint" style="color:#ffb74d">${req.trump ? 'Потрібно бити козирем' : 'Потрібно йти в масть'}&nbsp;${req.suit}</div>`;
                 setTimeout(() => { if (ab.innerHTML.includes('Потрібно') ) ab.innerHTML = prev; }, 1500);
             }
             return;
@@ -736,10 +738,8 @@ function tActWithCard(card) {
     if (s.phase === 'playing' && s.currentPlayer === tMyIdx && !tTrickShowing) {
         // Перевіряємо чи можна зіграти
         if (s.trick?.cards?.length > 0) {
-            const leadSuit = s.trick.cards[0].card.slice(-1);
-            const me = s.players[tMyIdx];
-            const mustFollow = me?.hand?.some(c => c.slice(-1) === leadSuit);
-            if (mustFollow && card.slice(-1) !== leadSuit) return; // не та масть
+            const req = tRequiredSuit(s, s.players[tMyIdx]);
+            if (req && card.slice(-1) !== req.suit) return; // не та масть або треба козиряти
         }
         tSelectedCard = card;
         tPlayCard(false); // грати без шлюбу (шлюб авто-оголошується сервером)
@@ -787,6 +787,15 @@ function tHasMarriagePartner(card, hand) {
 
 function tSuitOrder(card) { return ['♠', '♣', '♦', '♥'].indexOf(card.slice(-1)); }
 function tRankOrder(card) { return ['9', 'J', 'Q', 'K', '10', 'A'].indexOf(card.slice(0, -1)); }
+
+// Яку масть треба класти: масть ходу, а якщо її немає — козир (якщо він є в руці)
+function tRequiredSuit(s, me) {
+    if (!s?.trick?.cards?.length || !me?.hand) return null;
+    const lead = s.trick.cards[0].card.slice(-1);
+    if (me.hand.some(c => c.slice(-1) === lead)) return { suit: lead, trump: false };
+    if (s.trump && me.hand.some(c => c.slice(-1) === s.trump)) return { suit: s.trump, trump: true };
+    return null;
+}
 
 // ── Банер шлюбу ───────────────────────────────
 function tShowMarriageBanner(suit) {

@@ -1,7 +1,8 @@
 const { shuffle, addLog } = require('./utils.js');
 
 let _io;
-function init(io) { _io = io; }
+let _onGameOver = null;
+function init(io, onGameOver) { _io = io; _onGameOver = onGameOver || null; }
 
 const T_SUITS    = ['♠','♣','♦','♥'];
 const T_RANKS    = ['9','J','Q','K','10','A'];
@@ -72,6 +73,7 @@ function processTysyachaAction(state, type, data, pidx) {
                 const amt = parseInt(data.amount) || 0;
                 if (amt <= state.auction.current || amt % 10 !== 0 || amt > 840) break;
                 state.auction.current = amt;
+                state.auction.lastBidder = pidx;
                 state.log.unshift(`${player.name}: ${amt}`);
             }
             const active = state.players.map((_,i)=>i).filter(i => !state.auction.passed[i]);
@@ -80,6 +82,13 @@ function processTysyachaAction(state, type, data, pidx) {
                 state.auction.passed = Array(n).fill(false);
                 state.auction.winner = w;
                 state.log.unshift(`⚠️ Всі спасували — ${state.players[w].name} бере за ${state.auction.current}`);
+                tAssignTalon(state, w);
+            } else if (active.length === 1 && state.auction.lastBidder == null) {
+                // Ніхто не ставив: на 100 обов'язково грає перший після роздавача
+                const w = (state.dealer + 1) % n;
+                state.auction.passed = Array(n).fill(false);
+                state.auction.winner = w;
+                state.log.unshift(`⚠️ Ніхто не підняв — ${state.players[w].name} грає на ${state.auction.current}`);
                 tAssignTalon(state, w);
             } else if (active.length === 1) {
                 const w = active[0];
@@ -121,6 +130,7 @@ function processTysyachaAction(state, type, data, pidx) {
             if (allReceived) {
                 if (!state.declaredBid) state.declaredBid = state.auction.current;
                 state.phase = 'playing';
+                state.tricksDone = 0;
                 state.currentPlayer = state.auction.winner;
                 state.trick.leader = state.auction.winner;
                 state.log.unshift(`📢 ${state.players[state.auction.winner].name} грає на ${state.declaredBid}`);
@@ -140,20 +150,25 @@ function processTysyachaAction(state, type, data, pidx) {
                 const cardSuit = tSuit(card);
                 const hasSuit  = player.hand.some(c => tSuit(c) === leadSuit);
                 if (cardSuit !== leadSuit && hasSuit) break;
+                // Немає масті ходу, але є козир — треба бити козирем
+                if (!hasSuit && state.trump && cardSuit !== state.trump
+                    && player.hand.some(c => tSuit(c) === state.trump)) break;
             }
 
-            if (trick.cards.length === 0) {
+            // На першому ході розіграшу шлюб не оголошують
+            if (trick.cards.length === 0 && state.tricksDone !== 0) {
                 const rank = tRank(card);
                 const suit = tSuit(card);
                 if (rank === 'Q' || rank === 'K') {
                     const partner = rank === 'Q' ? `K${suit}` : `Q${suit}`;
                     const alreadyDeclared = state.marriages[pidx]?.includes(suit);
-                    const trumpBlocks = state.trump && state.trump !== suit;
-                    if (player.hand.includes(partner) && !alreadyDeclared && !trumpBlocks) {
+                    // Кожен новий шлюб (свій чи чужий) рахується і робить козирем свою масть
+                    if (player.hand.includes(partner) && !alreadyDeclared) {
                         if (!state.marriages[pidx]) state.marriages[pidx] = [];
                         state.marriages[pidx].push(suit);
-                        if (!state.trump) state.trump = suit;
-                        state.log.unshift(`💍 ${player.name} оголошує ${suit} (+${T_MARRIAGE[suit]})`);
+                        const changed = state.trump && state.trump !== suit;
+                        state.trump = suit;
+                        state.log.unshift(`💍 ${player.name} оголошує ${suit} (+${T_MARRIAGE[suit]})${changed ? ` — козир тепер ${suit}` : ''}`);
                     }
                 }
             }
@@ -165,6 +180,7 @@ function processTysyachaAction(state, type, data, pidx) {
                 const winnerId = tDetermineWinner(trick.cards, state.trump);
                 const pts = trick.cards.reduce((s,c) => s + tPts(c.card), 0);
                 state.players[winnerId].trickPts += pts;
+                state.tricksDone = (state.tricksDone || 0) + 1;
                 state.log.unshift(`🃏 ${state.players[winnerId].name} бере (+${pts})`);
                 state.lastTrickWinner = winnerId;
                 const completedCards = [...trick.cards];
@@ -240,6 +256,10 @@ function tFinishRound(state) {
                 delta = -bid;
                 state.log.unshift(`❌ ${p.name}: набрав ${p.trickPts} < ${bid}, −${bid}`);
             }
+        } else if (p.onBarrel) {
+            // На бочці очки йдуть лише за виграну власну ставку
+            delta = 0;
+            state.log.unshift(`🛢️ ${p.name}: на бочці, очки не рахуються`);
         } else {
             delta = rnd;
             state.log.unshift(`${p.name}: +${rnd}`);
@@ -328,6 +348,7 @@ function sanitizeTysyacha(state, forIdx) {
         auction: state.auction,
         trick: state.trick,
         trump: state.trump, declaredBid: state.declaredBid,
+        tricksDone: state.tricksDone ?? null,
         marriages: state.marriages,
         givenCards: state.givenCards,
         log: state.log.slice(0, 30),
@@ -346,7 +367,7 @@ function startTysyachaTimer(room) {
     if (!room.started || !state || state.phase === 'gameover') return;
     state.turnDeadline = Date.now() + 60 * 1000;
     room.tysyachaTimer = setTimeout(() => {
-        if (!room.started || !room.state) return;
+        if (!room.started || !room.state || room.finished) return;
         const st = room.state;
         if (st.phase === 'gameover') return;
         const pidx = st.currentPlayer;
@@ -369,12 +390,15 @@ function startTysyachaTimer(room) {
             }
         } else if (st.phase === 'playing') {
             const leadSuit = st.trick?.cards?.length ? st.trick.cards[0].card.slice(-1) : null;
-            const card = leadSuit ? (player.hand.find(c=>c.endsWith(leadSuit)) || player.hand[0]) : player.hand[0];
+            const card = leadSuit
+                ? (player.hand.find(c=>c.endsWith(leadSuit)) || (st.trump && player.hand.find(c=>c.endsWith(st.trump))) || player.hand[0])
+                : player.hand[0];
             if (card) result = processTysyachaAction(st, 'tPlayCard', { card, marriage: false }, pidx);
         }
 
         if (result?.event === 'tGameOver') {
             clearTysyachaTimer(room);
+            if (_onGameOver) { _onGameOver(room); return; }
             room.players.forEach(rp => _io.to(rp.socketId).emit('gameOver', {
                 winner: st.players[st.winner], state: sanitizeTysyacha(st, rp.index), gameType: 'tysyacha',
             }));

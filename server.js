@@ -117,44 +117,36 @@ app.use('/api',       require('./routes/api')(roomStore));
 
 const { clearTurnTimer, clearTradeTimer } = monopolyMod;
 const { clearBunkerTimer } = bunkerMod;
+const { clearAllRoomTimers, connectedHumans, makeGameFinishers } = require('./socket/gameOver');
+const finishers = makeGameFinishers(io, {
+    addLog: monopolyMod.addLog, sanitize: monopolyMod.sanitize,
+    sanitizeDurak: durakMod.sanitizeDurak, sanitizeTysyacha: tysyachaMod.sanitizeTysyacha,
+    MAFIA_ROLE_LABELS: mafiaMod.MAFIA_ROLE_LABELS,
+});
 
+// Неактивні кімнати прибираємо, але не ті, де люди ще грають (таймери ігор не оновлюють lastActivityAt).
+// Завершена гра чекає на реванш 10 хв, далі кімната зникає.
 setInterval(() => {
     const now = Date.now();
     const IDLE_MS = 10 * 60 * 1000;
     roomStore.keys().forEach(code => {
         const room = roomStore.get(code);
-        if (now - (room.lastActivityAt || room.createdAt) > IDLE_MS) {
-            clearTurnTimer(room);
-            clearTradeTimer(room);
-            roomStore.cleanup(code);
-            console.log(`🗑️ Кімнату ${code} видалено (неактивна 10+ хв)`);
-        }
+        if (now - (room.lastActivityAt || room.createdAt) <= IDLE_MS) return;
+        if (!room.finished && connectedHumans(io, room).length > 0) return;
+        clearAllRoomTimers(room);
+        if (room.started) db.deleteRoom(code);
+        roomStore.cleanup(code);
+        console.log(`🗑️ Кімнату ${code} видалено (неактивна 10+ хв)`);
     });
 }, 2 * 60 * 1000);
 
 // ── Ініціалізація модулів ────────────────────
-monopolyMod.init(io);
-tysyachaMod.init(io);
-durakMod.init(io);
+monopolyMod.init(io, room => finishers.finishMonopoly(room));
+tysyachaMod.init(io, room => finishers.finishTysyacha(room));
+durakMod.init(io, room => finishers.finishDurak(room));
 bunkerMod.init(io, db);
 spyMod.init(io, db);
-mafiaMod.init(io, db, roomStore, (room) => {
-    const { MAFIA_ROLE_LABELS } = mafiaMod;
-    const mWinner = room.state?.winner;
-    db.saveGameStats(room, rp => {
-        const p = room.state?.players[rp.index];
-        return p ? MAFIA_ROLE_LABELS[p.role]?.faction === mWinner : false;
-    });
-    db.saveGameHistory('mafia', mWinner, room.state?.round || 0,
-        room.players.filter(p => p.username).map(rp => {
-            const p = room.state?.players[rp.index];
-            return { username: rp.username, name: rp.name, role: p?.role || null,
-                     won: p ? MAFIA_ROLE_LABELS[p.role]?.faction === mWinner : false };
-        })
-    );
-    db.deleteRoom(room.code);
-    roomStore.cleanup(room.code);
-});
+mafiaMod.init(io, db, roomStore, room => finishers.recordMafia(room));
 
 // ── Socket.io ────────────────────────────────
 const {
@@ -164,7 +156,7 @@ const {
 const { createTysyachaState, processTysyachaAction, sanitizeTysyacha, clearTysyachaTimer, startTysyachaTimer, emitTysyachaUpdate } = tysyachaMod;
 const { createDurakState, processDurakAction, sanitizeDurak, emitDurakUpdate, dStartTurnTimer } = durakMod;
 const { createBunkerState, sanitizeBunker, emitBunkerUpdate, processBunkerAction, startBunkerPhase, startBunkerRound, resolveBunkerVoting, addBunkerLog, BUNKER_ATTR_LABELS, BOT_NAMES } = bunkerMod;
-const { createMafiaState, sanitizeMafia, emitMafiaUpdate, processMafiaAction, startNightPhase, resolveVoting, MAFIA_ROLE_LABELS, MAFIA_BALANCE, getMafiaBotDecisions } = mafiaMod;
+const { createMafiaState, sanitizeMafia, emitMafiaUpdate, processMafiaAction, startNightPhase, startDayPhase, startVotingPhase, resolveVoting, MAFIA_ROLE_LABELS, MAFIA_BALANCE, getMafiaBotDecisions } = mafiaMod;
 const { createSpyState, sanitizeSpy, processSpyAction, startSpyPhase, clearSpyTimer, scheduleBotActions: scheduleBotActionsspy } = spyMod;
 
 require('./socket/index')(io, roomStore, {
@@ -175,9 +167,40 @@ require('./socket/index')(io, roomStore, {
     createBunkerState, sanitizeBunker, emitBunkerUpdate, processBunkerAction, startBunkerPhase, startBunkerRound, clearBunkerTimer, resolveBunkerVoting, addBunkerLog, BUNKER_ATTR_LABELS, BOT_NAMES,
     createMafiaState, sanitizeMafia, emitMafiaUpdate, processMafiaAction, startNightPhase, resolveVoting, MAFIA_ROLE_LABELS, MAFIA_BALANCE, getMafiaBotDecisions,
     createSpyState, sanitizeSpy, processSpyAction, startSpyPhase, clearSpyTimer, scheduleBotActionsspy,
+    startVotingPhase, finishers,
 });
 
 // ── Відновлення кімнат після перезапуску ────
+// Гравці зберігаються разом зі станом гри, тож після перезапуску сервера кожен може
+// повернутись на своє місце (rejoin перевіряє номер, ім'я та місце браузера).
+const SAVED_PLAYER_FIELDS = ['index', 'name', 'isBot', 'seatId', 'username', 'avatarId', 'avatarColor', 'left'];
+function savedPlayers(room) {
+    return room.players.map(p => Object.fromEntries(SAVED_PLAYER_FIELDS.filter(k => p[k] !== undefined).map(k => [k, p[k]])));
+}
+
+function resumeGameTimers(room) {
+    const s  = room.state;
+    const gt = s.gameType || room.gameType;
+    try {
+        if (gt === 'durak')         durakMod.dStartTurnTimer(room);
+        else if (gt === 'tysyacha') tysyachaMod.startTysyachaTimer(room);
+        else if (gt === 'bunker') {
+            if (['game_start', 'round_reveal', 'discussion', 'voting'].includes(s.phase)) bunkerMod.startBunkerPhase(room, s.phase);
+        } else if (gt === 'spy') {
+            // Обговорення продовжується з часу, що лишався, а не з 5:00
+            if (s.phase === 'discussion' && s.timer) s.discussionLeftMs = Math.max(0, s.timer - Date.now());
+            if (['role_reveal', 'discussion', 'voting', 'spy_guess'].includes(s.phase)) spyMod.startSpyPhase(room, s.phase);
+        } else if (gt === 'mafia') {
+            if (s.phase === 'night' || s.phase === 'role_reveal') mafiaMod.startNightPhase(room);
+            else if (s.phase === 'day_voting')                   mafiaMod.startVotingPhase(room);
+            else if (s.phase !== 'gameover')                     mafiaMod.startDayPhase(room);
+        } else if (s.players && s.cellState) {
+            if (s.pendingTrade) monopolyMod.startTradeTimer(room);
+            else                monopolyMod.startTurnTimer(room);
+        }
+    } catch (e) { console.error(`[restore] ${room.code}:`, e.message); }
+}
+
 async function restoreRoomsFromDB() {
     await db.cleanOldRooms();
     const saved = await db.getAllRooms();
@@ -188,14 +211,25 @@ async function restoreRoomsFromDB() {
             // Зала очікування — відновлюємо з гравцями (socketId будуть оновлені при rejoin)
             roomStore.set(code, {
                 code, gameType,
-                players: state.players || [],
+                players: (state.players || []).map(p => ({ ...p, socketId: null })),
                 ready:   new Set(state.ready || []),
-                started: false, state: null,
+                started: false, state: null, spectators: new Set(),
                 createdAt: Date.now(), lastActivityAt: Date.now(),
             });
+        } else if (state.__game) {
+            const room = {
+                code, gameType,
+                players: (state.players || []).map(p => ({ ...p, socketId: null })),
+                settings: state.settings || undefined,
+                started: true, state: state.state, ready: new Set(), spectators: new Set(),
+                createdAt: Date.now(), lastActivityAt: Date.now(),
+            };
+            roomStore.set(code, room);
+            resumeGameTimers(room);
         } else {
-            // Активна гра — state зберігається, players порожні (оновляться при rejoin)
-            roomStore.set(code, { code, players: [], started: true, state, gameType, createdAt: Date.now(), lastActivityAt: Date.now() });
+            // Старий формат збереження (без гравців) — повернутись у таку гру не вийде
+            await db.deleteRoom(code);
+            continue;
         }
         restored++;
     }
@@ -208,12 +242,15 @@ async function autoSaveRooms() {
     _autoSaving = true;
     try {
         for (const room of roomStore.all()) {
+            if (room.finished) continue;
             if (room.started && room.state) {
-                await db.saveRoom(room.code, room.gameType || room.state.gameType || 'monopoly', room.state);
+                await db.saveRoom(room.code, room.gameType || room.state.gameType || 'monopoly', {
+                    __game: true, state: room.state, players: savedPlayers(room), settings: room.settings || null,
+                });
             } else if (!room.started && room.players.length >= 2) {
                 await db.saveRoom(room.code, room.gameType || 'monopoly', {
                     __waiting: true,
-                    players: room.players,
+                    players: savedPlayers(room),
                     ready:   room.ready ? [...room.ready] : [],
                 });
             }

@@ -94,6 +94,13 @@ function createBunkerState(roomPlayers, settings = {}) {
     };
 }
 
+// Кумівство додає 2 голоси. Екран рахує голоси за значеннями votes, тож у результатах
+// додаємо два записи з окремими ключами, і підсумок на екрані збігається з тим, кого вигнали.
+function withKumVotes(state) {
+    if (state.phase !== 'voting_result' || state.kumApplied == null) return state.votes;
+    return { ...state.votes, kum1: state.kumApplied, kum2: state.kumApplied };
+}
+
 function sanitizeBunker(state, forIdx) {
     return {
         gameType:       'bunker',
@@ -127,9 +134,9 @@ function sanitizeBunker(state, forIdx) {
                 : p.actionCards.map(c => ({ id: c.id, name: c.name, used: c.used })),
         })),
         votes: (state.phase === 'voting' || state.phase === 'voting_result') && !state.isSecretVoting
-            ? state.votes
+            ? withKumVotes(state)
             : state.phase === 'voting_result' && state.isSecretVoting
-            ? state.votes
+            ? withKumVotes(state)
             : {},
         isSecretVoting: state.isSecretVoting || false,
         tiebreaker:     state.tiebreaker || null,
@@ -552,9 +559,61 @@ function startBunkerPhase(room, phase) {
         room.bunkerTimer = setTimeout(() => onBunkerTimeout(room, phase), ms);
     } else {
         s.timeDeadline = null;
+        // Без таймера ведучий може завершити обговорення й голосування, а готовність і
+        // розкриття — ні. Щоб один мовчазний гравець не зупинив гру, тут є тихий запас.
+        if (phase === 'game_start' || phase === 'round_reveal') {
+            room.bunkerTimer = setTimeout(() => onBunkerTimeout(room, phase), NO_TIMER_FALLBACK_MS);
+        }
     }
     emitBunkerUpdate(room);
     scheduleBotActions(room, phase);
+    // Якщо всі, на кого чекає ця фаза, уже не в грі — не стоїмо
+    setTimeout(() => { if (room.state === s && s.phase === phase) bunkerCheckProgress(room); }, 0);
+}
+
+const NO_TIMER_FALLBACK_MS = 3 * 60 * 1000;
+
+// Гравець, що вийшов або відключився, не має зупиняти фазу: його не чекаємо.
+function isWaitedFor(pl) { return pl.isOnline !== false; }
+
+function autoRevealFor(s, pl, note) {
+    const attr = Object.keys(pl.attributes).find(k => !pl.attributes[k].isRevealed);
+    if (attr && pl.attributes[attr]) {
+        pl.attributes[attr].isRevealed = true;
+        addBunkerLog(s, `⏰ ${pl.name} — ${note}`);
+    }
+    pl.hasRevealed = true;
+}
+
+// Перевіряє, чи можна йти далі, якщо ті, кого ще чекаємо, відключилися.
+// Повертає true, якщо фаза змінилась.
+function bunkerCheckProgress(room) {
+    const s = room.state;
+    if (!s || room.finished) return false;
+    if (s.phase === 'game_start') {
+        if (s.players.every(pl => pl.hasRevealed || !isWaitedFor(pl))) {
+            s.players.forEach(pl => { pl.hasRevealed = false; });
+            clearBunkerTimer(room);
+            startBunkerRound(room);
+            return true;
+        }
+    } else if (s.phase === 'round_reveal') {
+        const alive = s.players.filter(pl => pl.isAlive);
+        if (alive.every(pl => pl.hasRevealed || !isWaitedFor(pl))) {
+            alive.filter(pl => !pl.hasRevealed).forEach(pl => autoRevealFor(s, pl, 'авто-розкриття (не в грі)'));
+            clearBunkerTimer(room);
+            startBunkerPhase(room, 'discussion');
+            return true;
+        }
+    } else if (s.phase === 'voting') {
+        const voters = s.players.filter(pl => pl.isAlive && !s.quarantined?.includes(pl.id) && isWaitedFor(pl));
+        if (voters.every(pl => s.votes[pl.id] !== undefined)) {
+            clearBunkerTimer(room);
+            resolveBunkerVoting(room);
+            return true;
+        }
+    }
+    return false;
 }
 
 function onBunkerTimeout(room, phase) {
@@ -592,6 +651,7 @@ function startBunkerRound(room) {
     s.votes          = {};
     s.isSecretVoting = false;
     s.kumData        = null;
+    s.kumApplied     = null;
     s.quarantined    = [];
     s.tiebreaker     = null;
     s.players.forEach(p => {
@@ -618,6 +678,7 @@ function eliminatePlayers(room, toEliminate) {
     const remaining = s.players.filter(p => p.isAlive);
     if (remaining.length <= s.bunkerCapacity) {
         s.phase        = 'end_game';
+        room.finished  = true;
         s.winner       = remaining.map(p => p.id);
         s.timeDeadline = null;
         s.tiebreaker   = null;
@@ -653,6 +714,7 @@ function resolveBunkerVoting(room) {
         const { voter, against } = s.kumData;
         if (s.votes[voter] === against) {
             counts[against] = (counts[against] || 0) + 2;
+            s.kumApplied = against; // щоб у результатах голосування було видно +2
             addBunkerLog(s, `🤝 Кумівство спрацювало: +2 голоси проти ${s.players[against]?.name}`);
         }
         s.kumData = null;
@@ -689,12 +751,18 @@ function resolveBunkerVoting(room) {
             if (toEliminate.immunityRounds > 0) {
                 toEliminate.immunityRounds--;
                 addBunkerLog(s, `🛡️ ${toEliminate.name} має імунітет — захищений!`);
-                const next = alive
-                    .filter(p => p.id !== toEliminate.id)
-                    .sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0))[0];
-                if (next) {
-                    toEliminate = next;
+                const others = alive.filter(p => p.id !== toEliminate.id && (counts[p.id] || 0) > 0);
+                const top = others.reduce((m, p) => Math.max(m, counts[p.id] || 0), 0);
+                const nextTied = others.filter(p => (counts[p.id] || 0) === top);
+                if (nextTied.length === 1) {
+                    toEliminate = nextTied[0];
                     addBunkerLog(s, `👉 Замість нього вигнано ${toEliminate.name}`);
+                } else {
+                    // Ніхто інший голосів не набрав (або нічия серед них) — цього раунду ніхто не йде
+                    addBunkerLog(s, '🤝 Більше ні на кого не голосували — цього раунду ніхто не йде');
+                    s.tiebreaker = null;
+                    startBunkerRound(room);
+                    return;
                 }
             }
             eliminatePlayers(room, [toEliminate]);
@@ -702,12 +770,22 @@ function resolveBunkerVoting(room) {
         }
 
         if (s.tiebreaker) {
-            addBunkerLog(s, `⚖️ Повторна нічия — виганяються всі: ${tied.map(p => p.name).join(', ')}`);
-            eliminatePlayers(room, tied);
+            // Не виганяємо більше, ніж треба, щоб бункер заповнився
+            const slots = alive.length - s.bunkerCapacity;
+            let out = tied;
+            if (tied.length > slots) {
+                out = [...tied].sort(() => Math.random() - 0.5).slice(0, Math.max(slots, 0));
+                addBunkerLog(s, `⚖️ Повторна нічия — жереб: ${out.map(p => p.name).join(', ') || 'ніхто'}`);
+            } else {
+                addBunkerLog(s, `⚖️ Повторна нічия — виганяються всі: ${tied.map(p => p.name).join(', ')}`);
+            }
+            if (out.length) eliminatePlayers(room, out);
+            else { s.tiebreaker = null; startBunkerRound(room); }
         } else {
             addBunkerLog(s, `⚖️ Нічия між ${tied.map(p => p.name).join(', ')} — повторне голосування!`);
             s.tiebreaker = tied.map(p => p.id);
             s.votes      = {};
+            s.kumApplied = null;
             startBunkerPhase(room, 'voting');
         }
     }, 4000);
@@ -725,13 +803,7 @@ function processBunkerAction(room, type, data, pidx) {
             if (s.phase !== 'game_start') break;
             p.hasRevealed = true;
             addBunkerLog(s, `✅ ${p.name} готовий`);
-            const allReady = s.players.every(pl => pl.hasRevealed);
-            if (allReady) {
-                s.players.forEach(pl => { pl.hasRevealed = false; });
-                clearBunkerTimer(room);
-                startBunkerRound(room);
-                return;
-            }
+            if (bunkerCheckProgress(room)) return;
             emitBunkerUpdate(room);
             break;
         }
@@ -754,12 +826,7 @@ function processBunkerAction(room, type, data, pidx) {
                 addBunkerLog(s, `🔓 ${p.name} розкрив(ла) ${BUNKER_ATTR_LABELS[attr]}`);
             }
 
-            const allRevealed = s.players.filter(pl => pl.isAlive).every(pl => pl.hasRevealed);
-            if (allRevealed) {
-                clearBunkerTimer(room);
-                startBunkerPhase(room, 'discussion');
-                return;
-            }
+            if (bunkerCheckProgress(room)) return;
             emitBunkerUpdate(room);
             break;
         }
@@ -793,13 +860,7 @@ function processBunkerAction(room, type, data, pidx) {
             s.votes[p.id] = target;
             addBunkerLog(s, `🗳️ ${p.name} проголосував(ла)`);
 
-            const aliveIds  = s.players.filter(pl => pl.isAlive && !s.quarantined?.includes(pl.id)).map(pl => pl.id);
-            const allVoted  = aliveIds.every(id => s.votes[id] !== undefined);
-            if (allVoted) {
-                clearBunkerTimer(room);
-                resolveBunkerVoting(room);
-                return;
-            }
+            if (bunkerCheckProgress(room)) return;
             emitBunkerUpdate(room);
             break;
         }
@@ -971,6 +1032,7 @@ module.exports = {
     clearBunkerTimer,
     resolveBunkerVoting,
     addBunkerLog,
+    bunkerCheckProgress,
     BUNKER_ATTR_LABELS,
     BOT_NAMES,
 };
