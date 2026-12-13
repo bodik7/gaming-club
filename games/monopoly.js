@@ -377,7 +377,11 @@ function processAction(state, type, data, room) {
             addLog(state, `⏭️ ${bidder.name} пасує`, 'warn');
             a.active = a.active.filter(id => id !== bidderId);
             if (a.active.length === 0) { addLog(state, 'Аукціон завершився без покупця', 'warn'); state.auctionState = null; }
-            else if (a.active.length === 1) { if (a.currentBidder === null) a.currentBidder = a.active[0]; awardAuction(state, a); }
+            else if (a.active.length === 1 && a.currentBidder !== null) { awardAuction(state, a); }
+            else if (a.active.length === 1) {
+                // Ставок ще не було: останній учасник сам вирішує, ставити чи пасувати
+                a.turnIdx = 0; sideEffect = { event: 'auctionUpdated' };
+            }
             else { if (a.turnIdx >= a.active.length) a.turnIdx %= a.active.length; sideEffect = { event: 'auctionUpdated' }; }
             break;
         }
@@ -545,6 +549,12 @@ function processAction(state, type, data, room) {
             state.pendingTrade = null;
             break;
         }
+    }
+    // Гравець збанкрутував автоматично (податок, картка, угода) під час свого ходу:
+    // одразу передаємо хід, щоб решта не чекала таймера.
+    if (player.bankrupt && state.players[state.currentPlayerIndex] === player) {
+        state.auctionState = null;
+        sideEffect = nextPlayer(state);
     }
     return sideEffect;
 }
