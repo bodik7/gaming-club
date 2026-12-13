@@ -187,6 +187,8 @@ function resumeGameTimers(room) {
         else if (gt === 'bunker') {
             if (['game_start', 'round_reveal', 'discussion', 'voting'].includes(s.phase)) bunkerMod.startBunkerPhase(room, s.phase);
         } else if (gt === 'spy') {
+            // Обговорення продовжується з часу, що лишався, а не з 5:00
+            if (s.phase === 'discussion' && s.timer) s.discussionLeftMs = Math.max(0, s.timer - Date.now());
             if (['role_reveal', 'discussion', 'voting', 'spy_guess'].includes(s.phase)) spyMod.startSpyPhase(room, s.phase);
         } else if (gt === 'mafia') {
             if (s.phase === 'night' || s.phase === 'role_reveal') mafiaMod.startNightPhase(room);

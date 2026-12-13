@@ -422,6 +422,31 @@ test('останній шпигун помилився — перемагают�
 });
 
 // ════════════════════════════════════════════
+console.log('\n── Шпигун: час обговорення ──');
+test('звинувачення не повертає таймер обговорення до 5:00', () => {
+    const spyMod = require('../games/spy');
+    spyMod.init(mockIo, { saveGameStats() {}, saveGameHistory() {}, deleteRoom() {} });
+    const orig = global.setTimeout, origClear = global.clearTimeout;
+    global.setTimeout = () => ({}); global.clearTimeout = () => {};
+    const realNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+        const rps = Array.from({ length: 4 }, (_, i) => ({ index: i, name: 'P' + i, socketId: 's' + i }));
+        const room = { code: 'S', players: rps, state: spyMod.createSpyState(rps) };
+        spyMod.startSpyPhase(room, 'discussion');
+        now += 200_000; // минуло 3:20
+        const target = room.state.players.find(p => !p.isSpy && p.id !== 0) || room.state.players[1];
+        const accuser = room.state.players.find(p => p.id !== target.id);
+        spyMod.processSpyAction(room, 'spy_accuse', { targetId: target.id }, accuser.id);
+        assertEqual(room.state.phase, 'voting');
+        now += 20_000;
+        room.state.players.filter(p => p.isAlive).forEach(p => spyMod.processSpyAction(room, 'spy_vote', { vote: 'against' }, p.id));
+        assertEqual(room.state.phase, 'discussion');
+        assertEqual(room.state.timer - now, 100_000); // лишилось 1:40, як до звинувачення
+    } finally { global.setTimeout = orig; global.clearTimeout = origClear; Date.now = realNow; }
+});
+
 console.log('\n── Бункер: голосування ──');
 const bunker = require('../games/bunker');
 const mockDb = { saveGameStats() {}, saveGameHistory() {}, deleteRoom() {} };

@@ -110,13 +110,25 @@ function clearSpyTimer(room) {
     if (room.spyTimer) { clearTimeout(room.spyTimer); room.spyTimer = null; }
 }
 
+// Час обговорення спільний на всю гру: під час голосування чи вгадування він стоїть,
+// а після повернення продовжується з того місця, а не з 5:00 знову.
+const MIN_RESUME_MS = 15_000;
+
 function startSpyPhase(room, phase) {
     clearSpyTimer(room);
     const s = room.state;
+    if (s.phase === 'discussion' && phase !== 'discussion' && s.timer) {
+        s.discussionLeftMs = Math.max(0, s.timer - Date.now());
+    }
+    let ms = PHASE_MS[phase] || 60_000;
+    if (phase === 'discussion' && typeof s.discussionLeftMs === 'number') {
+        ms = Math.max(s.discussionLeftMs, MIN_RESUME_MS);
+        s.discussionLeftMs = null;
+    }
     s.phase = phase;
-    s.timer = Date.now() + (PHASE_MS[phase] || 60_000);
+    s.timer = Date.now() + ms;
     emitSpyUpdate(room);
-    room.spyTimer = setTimeout(() => onSpyTimeout(room, phase), PHASE_MS[phase] || 60_000);
+    room.spyTimer = setTimeout(() => onSpyTimeout(room, phase), ms);
 }
 
 function onSpyTimeout(room, phase) {
