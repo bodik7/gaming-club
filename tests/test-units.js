@@ -422,6 +422,99 @@ test('останній шпигун помилився — перемагают�
 });
 
 // ════════════════════════════════════════════
+console.log('\n── Бункер: голосування ──');
+const bunker = require('../games/bunker');
+const mockDb = { saveGameStats() {}, saveGameHistory() {}, deleteRoom() {} };
+bunker.init(mockIo, mockDb);
+
+// Затримки до 4 с (показ результату, відкладена перевірка) виконуємо одразу, довгі таймери фаз пропускаємо
+function withFastTimers(fn) {
+    const orig = global.setTimeout;
+    global.setTimeout = (cb, ms) => { if ((ms || 0) <= 4000) cb(); return { unref() {} }; };
+    try { fn(); } finally { global.setTimeout = orig; }
+}
+function bunkerRoom(n, cap) {
+    const rps = Array.from({ length: n }, (_, i) => ({ index: i, name: 'P' + i, socketId: 's' + i }));
+    const st = bunker.createBunkerState(rps, { timerEnabled: false });
+    st.bunkerCapacity = cap; st.phase = 'voting'; st.round = 1;
+    return { code: 'T', players: rps, state: st };
+}
+function voteAll(room, map) {
+    Object.entries(map).forEach(([v, t]) => bunker.processBunkerAction(room, 'b_vote', { target: t }, +v));
+}
+
+test('імунітет не передає вигнання тому, за кого не голосували', () => {
+    withFastTimers(() => {
+        const room = bunkerRoom(4, 2);
+        room.state.players[1].immunityRounds = 1;
+        voteAll(room, { 0: 1, 1: 0, 2: 1, 3: 1 });
+        // P0 має 1 голос — він і йде замість P1
+        assertEqual(room.state.players[0].isAlive, false);
+        const room2 = bunkerRoom(4, 2);
+        room2.state.players[1].immunityRounds = 1;
+        voteAll(room2, { 0: 1, 1: 2, 2: 1, 3: 1 });
+        // Голоси: P1=3, P2=1. P2 іде замість P1
+        assertEqual(room2.state.players[2].isAlive, false);
+        const room3 = bunkerRoom(4, 2);
+        room3.state.players[1].immunityRounds = 1;
+        room3.state.players[1].isOnline = false; // захищений гравець не голосує
+        voteAll(room3, { 0: 1, 2: 1, 3: 1 });
+        assert(room3.state.players.every(p => p.isAlive), 'ніхто не мав піти');
+        assertEqual(room3.state.round, 2);
+    });
+});
+
+test('повторна нічия не виганяє більше, ніж треба до місткості бункера', () => {
+    withFastTimers(() => {
+        const room = bunkerRoom(4, 2);
+        room.state.tiebreaker = [0, 1, 2];
+        room.state.quarantined = [3]; // P3 у карантині, не голосує
+        voteAll(room, { 0: 1, 1: 2, 2: 0 }); // знову по одному голосу — нічия втрьох
+        assertEqual(room.state.players.filter(p => p.isAlive).length, 2);
+        assertEqual(room.state.phase, 'end_game');
+    });
+});
+
+test('Кумівство: +2 голоси видно в результатах голосування', () => {
+    const orig = global.setTimeout;
+    global.setTimeout = () => ({});
+    try {
+        const room = bunkerRoom(4, 2);
+        room.state.kumData = { voter: 0, against: 2 };
+        voteAll(room, { 0: 2, 1: 3, 2: 3, 3: 2 });
+        const view = bunker.sanitizeBunker(room.state, 1);
+        const cnt = Object.values(view.votes).filter(t => t === 2).length;
+        assertEqual(cnt, 4);
+        assertEqual(view.votes[1], 3);
+    } finally { global.setTimeout = orig; }
+});
+
+test('відключений гравець не зупиняє голосування', () => {
+    const orig = global.setTimeout;
+    global.setTimeout = () => ({});
+    try {
+        const room = bunkerRoom(4, 2);
+        room.state.players[3].isOnline = false;
+        voteAll(room, { 0: 1, 1: 2, 2: 1 });
+        assertEqual(room.state.phase, 'voting_result');
+    } finally { global.setTimeout = orig; }
+});
+
+test('без таймера мовчазний гравець не зупиняє розкриття назавжди', () => {
+    const orig = global.setTimeout;
+    const timers = [];
+    global.setTimeout = (cb, ms) => { timers.push({ cb, ms }); return {}; };
+    try {
+        const room = bunkerRoom(4, 2);
+        bunker.startBunkerPhase(room, 'round_reveal');
+        const fb = timers.find(t => t.ms === 3 * 60 * 1000);
+        assert(fb, 'немає запасного таймера');
+        fb.cb();
+        assertEqual(room.state.phase, 'discussion');
+        assertEqual(room.state.timeDeadline, null);
+    } finally { global.setTimeout = orig; }
+});
+
 // Підсумок
 // ════════════════════════════════════════════
 console.log(`\n${'─'.repeat(40)}`);

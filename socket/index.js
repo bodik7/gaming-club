@@ -19,6 +19,8 @@ const BAD_NAME_ERROR = 'Ім\'я: до 30 символів, без лапок, �
 
 const { clearAllRoomTimers, connectedHumans, makeGameFinishers } = require('./gameOver');
 
+const { bunkerCheckProgress } = require('../games/bunker');
+
 module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
     // Завершення ігор: server.js передає готові finishers (ті самі, що й таймерам модулів)
     if (!gameCtx.finishers) gameCtx = { ...gameCtx, finishers: makeGameFinishers(io, gameCtx) };
@@ -196,7 +198,7 @@ module.exports = function registerSocketHandlers(io, roomStore, gameCtx) {
                 } else if (room.state?.gameType === 'bunker') {
                     const sp = room.state.players[me?.index];
                     if (sp) sp.isOnline = false;
-                    emitBunkerUpdate(room);
+                    if (!bunkerCheckProgress(room)) emitBunkerUpdate(room);
                 }
                 return;
             }
