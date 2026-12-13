@@ -11,6 +11,8 @@ export function VotingPhase() {
   const myVote = votes[myIndex]
   const alivePlayers = players.filter(p => p.isAlive)
   const votedCount = alivePlayers.filter(p => votes[p.id] !== undefined).length
+  // Як на сервері: вивести можна лише більшістю всіх живих гравців
+  const neededFor = Math.floor(alivePlayers.length / 2) + 1
 
   function vote(v: 'for' | 'against') {
     getSocket().emit('action', { type: 'spy_vote', data: { vote: v } })
@@ -41,6 +43,9 @@ export function VotingPhase() {
       {/* Прогрес голосування */}
       <div style={{ fontSize: 14, color: 'var(--spy-muted)' }}>
         Проголосували: <b style={{ color: 'var(--spy-text)' }}>{votedCount}</b> / {alivePlayers.length}
+        <div style={{ fontSize: 12, marginTop: 4, textAlign: 'center' }}>
+          Щоб вивести гравця, треба {neededFor} {neededFor <= 4 ? 'голоси' : 'голосів'} «за»
+        </div>
       </div>
 
       {/* Кнопки голосування */}
