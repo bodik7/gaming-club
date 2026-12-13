@@ -41,7 +41,8 @@ jobs:
         env:
           URL: http://localhost:3000
           N: 3
-          TIMEOUT: 25000
+          # Гра ботів триває 10–20 с, тож 25 с не лишало запасу на повільних машинах CI
+          TIMEOUT: 60000
 
       - name: Run Mafia bot test
         run: node tests/test-mafia.js
